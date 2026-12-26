@@ -41,7 +41,7 @@ try:
 except Exception:
     AESGCM = None
 
-VERSION = "1.6.0"
+VERSION = "1.0.0-beta.1"
 # Repositorio de GitHub ("usuario/nombre"). Lo rellena solo herramientas/compilar.py al publicar.
 REPO = ""
 UPDATE_URL = f"https://github.com/{REPO}/releases/latest/download/version.json" if REPO else ""
@@ -231,6 +231,15 @@ def despues(win, api, evento):
     color_ventana(t.get("win", "#0d1033"), t.get("txt", "#eceaff"))
     if pystray:
         iniciar_bandeja(win, api)
+
+
+def orden_version(v):
+    """Convierte la versión en números comparables. La estable 1.0.0 es mayor que sus betas."""
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?", str(v))
+    if not m:
+        raise ValueError(v)
+    a, b, c, beta = m.groups()
+    return (int(a), int(b), int(c), 0 if beta else 1, int(beta or 0))
 
 
 class Api:
@@ -658,13 +667,13 @@ class Api:
         try:
             with urllib.request.urlopen(UPDATE_URL, timeout=8) as r:
                 info = json.loads(r.read(100_000))
-            nueva = tuple(int(x) for x in str(info["version"]).split("."))
+            nueva = orden_version(info["version"])
         except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError) as e:
             return self._tipo_error(e)
         except Exception:
             return {"estado": "archivo", "version": VERSION}
         self._info = info
-        actual = tuple(int(x) for x in VERSION.split("."))
+        actual = orden_version(VERSION)
         if nueva > actual:
             return {"estado": "nueva", "version": str(info["version"])}
         return {"estado": "al_dia", "version": VERSION}

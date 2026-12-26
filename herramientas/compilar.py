@@ -34,7 +34,7 @@ def buscar_inno():
 def main():
     codigo = (RAIZ / "mi_organizador.py").read_text(encoding="utf-8")
     etiqueta = os.environ.get("GITHUB_REF_NAME", "")  # la etiqueta que subiste, por ejemplo v1.6.1
-    if re.fullmatch(r"v\d+\.\d+\.\d+", etiqueta):
+    if re.fullmatch(r"v\d+\.\d+\.\d+(-beta\.\d+)?", etiqueta):
         version = etiqueta[1:]
     else:
         version = re.search(r'^VERSION = "(.*?)"', codigo, re.M).group(1)
