@@ -1,0 +1,137 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>Planificador nocturno</title>
+<meta name="claude:search" content="Planificador personal con tema nocturno para guardar metas, rutinas y tareas del día. Permite crear, editar y borrar elementos en tres paneles de vidrio sobre una habitación de noche con luna. Parecido a un lofi todo-list.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;800&display=swap">
+<style>
+:root{--bg1:#0d1033;--bg2:#2a1a5e;--panel:rgba(20,18,50,.72);--line:#8b6cff;--txt:#eceaff;--mut:#9a95c8;--ok:#3ddc84;--gold:#ffc233;--blue:#4cb6ff;--danger:#ff6b8a;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html{height:100%}
+*{box-sizing:border-box}
+body{margin:0;min-height:100%;font-family:Nunito,system-ui,sans-serif;color:var(--txt);
+background:radial-gradient(circle at 82% 10%,#fff 0 22px,#dfe6ff 23px 34px,transparent 35px),
+radial-gradient(1px 1px at 20% 15%,#fff,transparent),radial-gradient(1px 1px at 45% 8%,#fff,transparent),radial-gradient(1.5px 1.5px at 65% 22%,#fff,transparent),radial-gradient(1px 1px at 10% 40%,#fff,transparent),radial-gradient(1px 1px at 92% 35%,#fff,transparent),
+linear-gradient(180deg,var(--bg1),var(--bg2) 75%,#4a2670);background-attachment:fixed}
+header{text-align:center;padding:28px 16px 6px}
+h1{font-size:1.5rem;margin:0;font-weight:800}
+header p{margin:4px 0 0;color:var(--mut)}
+main{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;max-width:1280px;margin:0 auto;padding:18px 20px 40px}
+@media(max-width:860px){main{grid-template-columns:1fr}}
+.panel{background:var(--panel);border:2px solid var(--line);border-radius:26px;box-shadow:0 0 28px rgba(139,108,255,.35);backdrop-filter:blur(6px);display:flex;flex-direction:column;min-height:440px;max-height:78vh}
+.ph{display:flex;align-items:center;gap:12px;padding:16px 18px 12px;border-bottom:1px solid rgba(255,255,255,.12);margin:0 6px}
+.ph .ic{font-size:1.7rem}
+.ph h2{font-size:1.15rem;margin:0;flex:1;font-weight:800}
+.add{background:none;border:0;color:var(--txt);font-size:1.8rem;line-height:1;cursor:pointer;border-radius:10px;width:38px;height:38px}
+.add:hover{background:rgba(255,255,255,.12)}
+.list{list-style:none;margin:0;padding:12px 16px;overflow:auto;flex:1}
+.item{display:flex;align-items:center;gap:10px;padding:10px 10px;margin-bottom:8px;background:rgba(255,255,255,.06);border-radius:14px}
+.item .body{flex:1;min-width:0}
+.item .t{overflow-wrap:anywhere}
+.item.done .t{text-decoration:line-through;color:var(--mut)}
+.sub{font-size:.8rem;color:var(--mut);margin-top:2px}
+.bar{height:7px;background:rgba(255,255,255,.14);border-radius:9px;margin-top:6px;overflow:hidden}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--gold),#ff9d3d)}
+.chk{appearance:none;width:24px;height:24px;border:2px solid var(--line);border-radius:7px;cursor:pointer;flex:none;display:grid;place-content:center}
+.chk:checked{background:var(--ok);border-color:var(--ok)}
+.chk:checked::after{content:"✓";color:#0b2a17;font-weight:800}
+.ib{background:none;border:0;color:var(--mut);cursor:pointer;font-size:1rem;padding:6px;border-radius:8px}
+.ib:hover{color:var(--txt);background:rgba(255,255,255,.12)}
+.ib.del:hover{color:var(--danger)}
+.ib:focus-visible,.add:focus-visible,.chk:focus-visible,.btn:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+form.ed{display:flex;flex-direction:column;gap:8px;width:100%}
+input[type=text],select{width:100%;background:#120f33;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:9px 10px;font:inherit}
+input[type=range]{width:100%;accent-color:var(--gold)}
+.row{display:flex;gap:8px}
+.btn{border:0;border-radius:10px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;background:var(--line);color:#fff}
+.btn.g{background:rgba(255,255,255,.12)}
+.empty{color:var(--mut);text-align:center;padding:30px 10px}
+.foot{padding:0 18px 14px;text-align:right}
+.foot .btn{font-size:.85rem}
+</style>
+</head>
+<body>
+<header><h1>Planificador nocturno</h1><p id="fecha"></p></header>
+<main>
+  <section class="panel" id="p-metas"></section>
+  <section class="panel" id="p-rutinas"></section>
+  <section class="panel" id="p-todos"></section>
+</main>
+<script>
+const KEY="planificador-nocturno-v1";
+const hoy=()=>{const d=new Date();return d.getFullYear()+"-"+(d.getMonth()+1)+"-"+d.getDate()};
+let data={metas:[],rutinas:[],todos:[]};
+try{const s=localStorage.getItem(KEY);if(s)data=Object.assign(data,JSON.parse(s))}catch(e){}
+const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(data))}catch(e){}};
+const uid=()=>Math.random().toString(36).slice(2,10);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+document.getElementById("fecha").textContent=new Date().toLocaleDateString("es-MX",{weekday:"long",day:"numeric",month:"long"});
+
+const cfg={
+ metas:{el:"p-metas",icon:"🏆",title:"Mis Metas",empty:"Aún no tienes metas. Pulsa + para crear la primera."},
+ rutinas:{el:"p-rutinas",icon:"🔄",title:"Mis Rutinas",empty:"Sin rutinas. Pulsa + para añadir una."},
+ todos:{el:"p-todos",icon:"✅",title:"Cosas por Hacer del Día",empty:"Nada pendiente hoy. Pulsa + para añadir una tarea."}
+};
+let editing={metas:null,rutinas:null,todos:null}; // id, "new" o null
+
+function formHTML(k,it){
+ it=it||{};
+ let extra="";
+ if(k==="metas")extra=`<label class="sub">Progreso: <span class="pv">${it.prog||0}</span>%<input type="range" name="prog" min="0" max="100" step="5" value="${it.prog||0}"></label>`;
+ if(k==="rutinas")extra=`<select name="freq" aria-label="Frecuencia">${["Todos los días","Lunes a viernes","Fines de semana","Semanal"].map(f=>`<option${it.freq===f?" selected":""}>${f}</option>`).join("")}</select>`;
+ return `<form class="ed" data-k="${k}" data-id="${it.id||"new"}"><input type="text" name="text" maxlength="120" required placeholder="Escribe aquí…" value="${esc(it.text||"")}" aria-label="Texto">${extra}<div class="row"><button class="btn" type="submit">Guardar</button><button class="btn g" type="button" data-act="cancel">Cancelar</button></div></form>`;
+}
+function itemHTML(k,it){
+ if(editing[k]===it.id)return `<li class="item">${formHTML(k,it)}</li>`;
+ const acts=`<button class="ib" data-act="edit" data-id="${it.id}" aria-label="Editar">✏️</button><button class="ib del" data-act="del" data-id="${it.id}" aria-label="Borrar">🗑️</button>`;
+ if(k==="metas")return `<li class="item"><div class="body"><div class="t">${esc(it.text)}</div><div class="bar"><i style="width:${it.prog||0}%"></i></div><div class="sub">${it.prog||0}% completado</div></div>${acts}</li>`;
+ if(k==="rutinas"){const d=it.last===hoy();return `<li class="item${d?" done":""}"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${d?"checked":""} aria-label="Hecha hoy"><div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${esc(it.freq)}${it.streak?" · racha "+it.streak:""}</div></div>${acts}</li>`}
+ return `<li class="item${it.done?" done":""}"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${it.done?"checked":""} aria-label="Completada"><div class="body"><div class="t">${esc(it.text)}</div></div>${acts}</li>`;
+}
+function render(k){
+ const c=cfg[k],list=data[k];
+ let h=`<div class="ph"><span class="ic">${c.icon}</span><h2>${c.title}</h2><button class="add" data-act="new" aria-label="Añadir a ${c.title}">+</button></div><ul class="list">`;
+ if(editing[k]==="new")h+=`<li class="item">${formHTML(k)}</li>`;
+ h+=list.map(i=>itemHTML(k,i)).join("");
+ if(!list.length&&editing[k]!=="new")h+=`<li class="empty">${c.empty}</li>`;
+ h+="</ul>";
+ if(k==="todos"&&list.some(t=>t.done))h+=`<div class="foot"><button class="btn g" data-act="clear">Borrar completadas</button></div>`;
+ document.getElementById(c.el).innerHTML=h;
+ const f=document.querySelector("#"+c.el+" input[type=text]");if(f&&editing[k])f.focus();
+}
+const renderAll=()=>Object.keys(cfg).forEach(render);
+
+document.addEventListener("click",e=>{
+ const b=e.target.closest("[data-act]");if(!b)return;
+ const p=b.closest(".panel");if(!p)return;
+ const k=Object.keys(cfg).find(x=>cfg[x].el===p.id),id=b.dataset.id,a=b.dataset.act;
+ if(a==="new"){editing[k]="new"}
+ else if(a==="cancel"){editing[k]=null}
+ else if(a==="edit"){editing[k]=id}
+ else if(a==="del"){const it=data[k].find(i=>i.id===id);if(!it)return;
+  if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent="¿Borrar?";b.style.color="var(--danger)";setTimeout(()=>{b.dataset.sure="0";b.textContent="🗑️";b.style.color=""},2500);return}
+  data[k]=data[k].filter(i=>i.id!==id)}
+ else if(a==="toggle"){const it=data[k].find(i=>i.id===id);
+  if(k==="todos")it.done=!it.done;
+  else{if(it.last===hoy()){it.last=null;it.streak=Math.max(0,(it.streak||1)-1)}else{it.last=hoy();it.streak=(it.streak||0)+1}}}
+ else if(a==="clear"){data.todos=data.todos.filter(t=>!t.done)}
+ save();render(k);
+});
+document.addEventListener("submit",e=>{
+ e.preventDefault();const f=e.target,k=f.dataset.k,id=f.dataset.id,fd=new FormData(f);
+ const text=(fd.get("text")||"").trim();if(!text)return;
+ const vals={text};
+ if(k==="metas")vals.prog=+fd.get("prog");
+ if(k==="rutinas")vals.freq=fd.get("freq");
+ if(id==="new")data[k].unshift(Object.assign({id:uid(),done:false,streak:0,last:null},vals));
+ else Object.assign(data[k].find(i=>i.id===id),vals);
+ editing[k]=null;save();render(k);
+});
+document.addEventListener("input",e=>{if(e.target.name==="prog")e.target.parentElement.querySelector(".pv").textContent=e.target.value});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){Object.keys(editing).forEach(k=>editing[k]=null);renderAll()}});
+renderAll();
+</script>
+</body>
+</html>
