@@ -1,0 +1,946 @@
+"""Mi Organizador: metas, rutinas, cosas por hacer y eventos.
+Programa de escritorio (Python + SQLite + pywebview).
+"""
+import calendar
+import datetime as dt
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import base64
+import hashlib
+import hmac
+import io
+import re
+import secrets
+import time
+import zlib
+import urllib.request
+
+import webview
+
+try:
+    import pystray
+except Exception:
+    pystray = None
+try:
+    from PIL import Image, ImageDraw
+except Exception:
+    Image = None
+    pystray = None  # la bandeja necesita Pillow
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
+except Exception:
+    AESGCM = None
+
+VERSION = "1.4.0"
+# Enlace HTTPS a un JSON: {"version": "1.3.0", "url": "https://.../MiOrganizador.exe"}
+UPDATE_URL = ""
+TABLAS = ("metas", "rutinas", "todos", "eventos")
+PRIO = ("metas", "rutinas", "todos")
+REPS = ("No se repite", "Cada semana", "Cada mes", "Cada año")
+COLORES = ("bg1", "bg2", "panel", "line", "txt", "acc", "nav", "win")
+MODOS = ("cubrir", "ajustar", "mosaico", "centrar")
+RANGOS = (("pa", 30, 100, 78), ("rad", 4, 36, 26), ("fs", 80, 130, 100), ("bzoom", 100, 300, 100), ("bgx", 0, 100, 50),
+          ("bgy", 0, 100, 50), ("bvelo", 0, 90, 35), ("bblur", 0, 20, 0), ("bbri", 50, 150, 100), ("bsat", 0, 200, 100))
+MAGIA = b"MOENC1"
+MAX_BLOB = 64 * 2**20
+# Ahorro de RAM del motor web (si algo se ve raro, deja esta cadena vacía: "")
+ARGS_MEMORIA = "--enable-low-end-device-mode --js-flags=--max-old-space-size=64"
+
+
+def ruta_db():
+    base = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), ".local", "share")
+    carpeta = os.path.join(base, "MiOrganizador")
+    os.makedirs(carpeta, exist_ok=True)
+    return os.path.join(carpeta, "datos.db")
+
+
+def sumar_meses(f, n):
+    m = f.month - 1 + n
+    y, m = f.year + m // 12, m % 12 + 1
+    return f.replace(year=y, month=m, day=min(f.day, calendar.monthrange(y, m)[1]))
+
+
+def proxima(fecha, rep, hoy):
+    f = dt.date.fromisoformat(fecha)
+    if f >= hoy or rep == REPS[0]:
+        return f
+    if rep == REPS[1]:
+        return f + dt.timedelta(days=-(-(hoy - f).days // 7) * 7)
+    paso = 1 if rep == REPS[2] else 12
+    n = ((hoy.year - f.year) * 12 + hoy.month - f.month) // paso * paso
+    c = sumar_meses(f, n)
+    return c if c >= hoy else sumar_meses(f, n + paso)
+
+
+def entero(v, defecto=0):
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return defecto
+
+
+def dialogo(tipo, **kw):
+    fd = getattr(webview, "FileDialog", None)
+    t = getattr(fd, tipo) if fd else getattr(webview, tipo + "_DIALOG")
+    r = webview.windows[0].create_file_dialog(t, **kw)
+    return (r if isinstance(r, str) else r[0]) if r else None
+
+
+def derivar(clave, sal):
+    """Llave de 256 bits a partir de una contraseña (scrypt: lento y costoso de adivinar)."""
+    return Scrypt(salt=sal, length=32, n=2**15, r=8, p=1).derive(clave.encode("utf-8"))
+
+
+def cifrar(datos, clave):
+    sal, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
+    return MAGIA + sal + nonce + AESGCM(derivar(clave, sal)).encrypt(nonce, zlib.compress(datos, 6), MAGIA + sal)
+
+
+def descifrar(blob, clave):
+    if blob[:6] != MAGIA:
+        raise ValueError("formato")
+    sal, nonce = blob[6:22], blob[22:34]
+    raw = AESGCM(derivar(clave, sal)).decrypt(nonce, blob[34:], MAGIA + sal)  # falla si la llave o el archivo no son correctos
+    z = zlib.decompressobj()
+    out = z.decompress(raw, MAX_BLOB)
+    if z.unconsumed_tail:
+        raise ValueError("demasiado grande")
+    return out
+
+
+def color_ventana(fondo, texto):
+    """Barra de título y borde con los colores del tema (Windows 11; en Windows 10 solo modo oscuro)."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        hwnd = ctypes.windll.user32.FindWindowW(None, "Mi Organizador")
+        if not hwnd:
+            return
+
+        def poner(attr, val):
+            v = ctypes.c_int(val)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(v), 4)
+
+        bgr = lambda h: int(h[5:7] + h[3:5] + h[1:3], 16)
+        n = int(fondo[1:], 16)
+        oscuro = 0.299 * (n >> 16) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255) < 140
+        poner(20, int(oscuro))
+        poner(35, bgr(fondo))
+        poner(34, bgr(fondo))
+        poner(36, bgr(texto))
+    except Exception:
+        pass
+
+
+def icono_bandeja():
+    for base in (getattr(sys, "_MEIPASS", None), os.path.dirname(os.path.abspath(__file__))):
+        ruta = os.path.join(base, "icono.ico") if base else ""
+        if ruta and os.path.exists(ruta):
+            try:
+                return Image.open(ruta)
+            except Exception:
+                pass
+    im = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    d = ImageDraw.Draw(im)
+    d.ellipse((4, 4, 60, 60), fill=(139, 108, 255, 255))
+    d.ellipse((22, 0, 70, 48), fill=(0, 0, 0, 0))
+    return im
+
+
+def iniciar_bandeja(win, api):
+    estado = {"salir": False}
+
+    def ocultar():
+        api.bloquear()
+        win.hide()
+        win.evaluate_js("pausar(true)")
+
+    def mostrar(*_):
+        win.show()
+        win.restore()
+        win.evaluate_js("pausar(false)")
+
+    def salir(*_):
+        estado["salir"] = True
+        icono.stop()
+        win.destroy()
+
+    def cerrando():
+        if api.cerrar_bandeja and not estado["salir"] and not api.saliendo:
+            ocultar()
+            return False
+        icono.stop()
+
+    icono = pystray.Icon("MiOrganizador", icono_bandeja(), "Mi Organizador",
+                         pystray.Menu(pystray.MenuItem("Abrir", mostrar, default=True), pystray.MenuItem("Salir", salir)))
+    win.events.minimized += ocultar
+    win.events.closing += cerrando
+    threading.Thread(target=icono.run, daemon=True).start()
+
+
+def despues(win, api):
+    time.sleep(1)
+    t = api.tema_actual()
+    color_ventana(t.get("win", "#0d1033"), t.get("txt", "#eceaff"))
+    if pystray:
+        iniciar_bandeja(win, api)
+
+
+class Api:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._info = {}
+        self._db = sqlite3.connect(ruta_db(), check_same_thread=False)
+        self._db.row_factory = sqlite3.Row
+        self._db.executescript("""
+        CREATE TABLE IF NOT EXISTS metas(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, prog INTEGER DEFAULT 0, prio INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS rutinas(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, freq TEXT,
+            on_days INTEGER DEFAULT 1, off_days INTEGER DEFAULT 1, start TEXT, last TEXT, streak INTEGER DEFAULT 0,
+            dias TEXT DEFAULT '', prio INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS todos(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, done INTEGER DEFAULT 0, prio INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS eventos(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, fecha TEXT, hora TEXT DEFAULT '',
+            lugar TEXT DEFAULT '', notas TEXT DEFAULT '', repite TEXT DEFAULT 'No se repite');
+        CREATE TABLE IF NOT EXISTS config(k TEXT PRIMARY KEY, v TEXT);
+        """)
+        for t, c, d in (("rutinas", "dias", "TEXT DEFAULT ''"), ("metas", "prio", "INTEGER DEFAULT 0"),
+                        ("rutinas", "prio", "INTEGER DEFAULT 0"), ("todos", "prio", "INTEGER DEFAULT 0")):
+            if c not in self._cols(t):
+                self._db.execute(f"ALTER TABLE {t} ADD COLUMN {c} {d}")
+        for t in PRIO:
+            if self._db.execute(f"SELECT 1 FROM {t} WHERE prio IS NULL OR prio<1 LIMIT 1").fetchone():
+                self._renumerar(t)
+        self.cerrar_bandeja = self._cfg("cerrar_bandeja") == "1"
+        self._bloqueada = bool(self._cfg("lock"))
+        self._fallos = 0
+        self.saliendo = False
+        self._db.commit()
+
+    # ---- utilidades internas ----
+    def _cfg(self, k, d=""):
+        r = self._db.execute("SELECT v FROM config WHERE k=?", (k,)).fetchone()
+        return r[0] if r else d
+
+    def _set_cfg(self, k, v):
+        with self._lock:
+            self._db.execute("INSERT OR REPLACE INTO config(k,v) VALUES(?,?)", (k, v))
+            self._db.commit()
+
+    def _cols(self, t):
+        return [c[1] for c in self._db.execute(f"PRAGMA table_info({t})")]
+
+    def _orden(self, t):
+        return [r[0] for r in self._db.execute(f"SELECT id FROM {t} ORDER BY prio, id DESC")]
+
+    def _renumerar(self, t):
+        self._db.executemany(f"UPDATE {t} SET prio=? WHERE id=?", [(n + 1, i) for n, i in enumerate(self._orden(t))])
+
+    def _colocar(self, t, i, pos):
+        ids = [x for x in self._orden(t) if x != i]
+        pos = max(1, min(len(ids) + 1, entero(pos, len(ids) + 1)))
+        ids.insert(pos - 1, i)
+        self._db.executemany(f"UPDATE {t} SET prio=? WHERE id=?", [(n + 1, x) for n, x in enumerate(ids)])
+
+    @staticmethod
+    def _activa(r, hoy):
+        f = r["freq"]
+        if f == "Lunes a viernes":
+            return hoy.weekday() < 5
+        if f == "Fines de semana":
+            return hoy.weekday() >= 5
+        if f == "Días específicos":
+            return str(hoy.weekday()) in (r["dias"] or "").split(",")
+        if f == "Intercalado":
+            try:
+                ini = dt.date.fromisoformat(r["start"])
+            except (TypeError, ValueError):
+                ini = hoy
+            ciclo = max(1, r["on_days"] + r["off_days"])
+            return (hoy - ini).days % ciclo < r["on_days"]
+        return True
+
+    # ---- API expuesta a la interfaz ----
+    def listar(self):
+        if self._bloqueada:
+            return None
+        hoy = dt.date.today()
+        with self._lock:
+            q = lambda t: [dict(x) for x in self._db.execute(f"SELECT * FROM {t} ORDER BY prio, id DESC")]
+            rutinas = q("rutinas")
+            for r in rutinas:
+                r["activa"] = self._activa(r, hoy)
+                r["hecha"] = r["last"] == hoy.isoformat()
+            todos = q("todos")
+            for t in todos:
+                t["done"] = bool(t["done"])
+            ev = [dict(x) for x in self._db.execute("SELECT * FROM eventos")]
+            for e in ev:
+                p = proxima(e["fecha"], e["repite"], hoy)
+                e["prox"], e["faltan"] = p.isoformat(), (p - hoy).days
+                e["pasado"] = e["faltan"] < 0
+            ev.sort(key=lambda e: (e["pasado"], -e["faltan"] if e["pasado"] else e["faltan"], e["hora"]))
+            return {"metas": q("metas"), "rutinas": rutinas, "todos": todos, "eventos": ev}
+
+    def guardar(self, k, d):
+        if self._bloqueada:
+            return None
+        if k not in TABLAS:
+            return False
+        texto = (d.get("text") or "").strip()[:120]
+        if not texto:
+            return False
+        if k == "metas":
+            c = {"prog": max(0, min(100, entero(d.get("prog"))))}
+        elif k == "rutinas":
+            dias = ",".join(sorted({x for x in str(d.get("dias") or "").split(",") if x.isdigit() and int(x) <= 6}))
+            c = {"freq": d.get("freq") or "Todos los días", "on_days": max(1, min(30, entero(d.get("on_days"), 1))),
+                 "off_days": max(1, min(30, entero(d.get("off_days"), 1))),
+                 "start": d.get("start") or dt.date.today().isoformat(), "dias": dias}
+        elif k == "eventos":
+            try:
+                dt.date.fromisoformat(d.get("fecha") or "")
+            except ValueError:
+                return False
+            rep = d.get("repite")
+            c = {"fecha": d["fecha"], "hora": (d.get("hora") or "")[:5], "lugar": (d.get("lugar") or "")[:80],
+                 "notas": (d.get("notas") or "")[:160], "repite": rep if rep in REPS else REPS[0]}
+        else:
+            c = {}
+        c["text"] = texto
+        i = d.get("id")
+        with self._lock:
+            if i:
+                self._db.execute(f"UPDATE {k} SET " + ",".join(f"{x}=?" for x in c) + " WHERE id=?", (*c.values(), i))
+            else:
+                i = self._db.execute(f"INSERT INTO {k}({','.join(c)}) VALUES({','.join('?' * len(c))})", tuple(c.values())).lastrowid
+            if k in PRIO and (not d.get("id") or d.get("prio")):
+                self._colocar(k, i, d.get("prio"))
+            self._db.commit()
+        return True
+
+    def borrar(self, k, i):
+        if self._bloqueada:
+            return None
+        if k in TABLAS:
+            with self._lock:
+                self._db.execute(f"DELETE FROM {k} WHERE id=?", (i,))
+                if k in PRIO:
+                    self._renumerar(k)
+                self._db.commit()
+        return True
+
+    def colocar(self, k, i, pos):
+        if self._bloqueada:
+            return None
+        if k in PRIO:
+            with self._lock:
+                self._colocar(k, i, pos)
+                self._db.commit()
+        return True
+
+    def ajustar(self, i, delta):
+        if self._bloqueada:
+            return None
+        with self._lock:
+            self._db.execute("UPDATE metas SET prog=MAX(0,MIN(100,prog+?)) WHERE id=?", (int(delta), i))
+            self._db.commit()
+        return True
+
+    def alternar(self, k, i):
+        if self._bloqueada:
+            return None
+        hoy = dt.date.today().isoformat()
+        with self._lock:
+            if k == "todos":
+                self._db.execute("UPDATE todos SET done = 1 - done WHERE id=?", (i,))
+            elif k == "rutinas":
+                r = self._db.execute("SELECT last, streak FROM rutinas WHERE id=?", (i,)).fetchone()
+                if r["last"] == hoy:
+                    self._db.execute("UPDATE rutinas SET last=NULL, streak=? WHERE id=?", (max(0, r["streak"] - 1), i))
+                else:
+                    self._db.execute("UPDATE rutinas SET last=?, streak=? WHERE id=?", (hoy, r["streak"] + 1, i))
+            self._db.commit()
+        return True
+
+    def limpiar(self):
+        if self._bloqueada:
+            return None
+        with self._lock:
+            self._db.execute("DELETE FROM todos WHERE done=1")
+            self._renumerar("todos")
+            self._db.commit()
+        return True
+
+    def limpiar_eventos(self):
+        if self._bloqueada:
+            return None
+        with self._lock:
+            self._db.execute("DELETE FROM eventos WHERE repite=? AND fecha<?", (REPS[0], dt.date.today().isoformat()))
+            self._db.commit()
+        return True
+
+    # ---- personalización ----
+    def tema_actual(self):
+        try:
+            return json.loads(self._cfg("tema", "{}"))
+        except ValueError:
+            return {}
+
+    def config(self):
+        return {"tema": self.tema_actual(), "cerrar_bandeja": self.cerrar_bandeja, "bandeja": pystray is not None, "instalado": bool(getattr(sys, "frozen", False))}
+
+    def guardar_config(self, tema, cerrar):
+        try:
+            t = json.loads(tema)
+        except ValueError:
+            return False
+        ok = {k: t[k] for k in COLORES if re.fullmatch(r"#[0-9a-fA-F]{6}", str(t.get(k, "")))}
+        for k, a, b, d in RANGOS:
+            ok[k] = max(a, min(b, entero(t.get(k), d)))
+        ok["bmodo"] = t.get("bmodo") if t.get("bmodo") in MODOS else MODOS[0]
+        ok["decor"] = bool(t.get("decor"))
+        self._set_cfg("tema", json.dumps(ok))
+        self._set_cfg("cerrar_bandeja", "1" if cerrar else "0")
+        self.cerrar_bandeja = bool(cerrar)
+        return True
+
+    def ventana_color(self, fondo, texto):
+        if all(re.fullmatch(r"#[0-9a-fA-F]{6}", str(x)) for x in (fondo, texto)):
+            color_ventana(fondo, texto)
+        return True
+
+    # ---- respaldo cifrado (AES-256-GCM + scrypt) ----
+    def generar_llave(self):
+        a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        return "-".join("".join(secrets.choice(a) for _ in range(5)) for _ in range(5))
+
+    def respaldar(self, clave):
+        if self._bloqueada:
+            return None
+        if AESGCM is None:
+            return {"estado": "sin_cripto"}
+        if len(clave or "") < 8:
+            return {"estado": "corta"}
+        ruta = dialogo("SAVE", save_filename="MiOrganizador.moorg", file_types=("Respaldo cifrado (*.moorg)",))
+        if not ruta:
+            return {"estado": "cancelado"}
+        if not ruta.lower().endswith(".moorg"):
+            ruta += ".moorg"
+        try:
+            with self._lock:
+                tablas = {x: [dict(r) for r in self._db.execute(f"SELECT * FROM {x}")] for x in TABLAS}
+                cfg = {r[0]: r[1] for r in self._db.execute("SELECT k,v FROM config WHERE k IN ('tema','fondo','cerrar_bandeja')")}
+            datos = json.dumps({"v": 2, "tablas": tablas, "config": cfg}, ensure_ascii=False).encode("utf-8")
+            with open(ruta + ".tmp", "wb") as f:
+                f.write(cifrar(datos, clave))
+            os.replace(ruta + ".tmp", ruta)
+        except Exception:
+            return {"estado": "error"}
+        return {"estado": "ok"}
+
+    def restaurar(self, clave):
+        if self._bloqueada:
+            return None
+        if AESGCM is None:
+            return {"estado": "sin_cripto"}
+        ruta = dialogo("OPEN", file_types=("Respaldo cifrado (*.moorg)",))
+        if not ruta:
+            return {"estado": "cancelado"}
+        try:
+            with open(ruta, "rb") as f:
+                blob = f.read(MAX_BLOB + 1)
+            if len(blob) > MAX_BLOB:
+                raise ValueError("grande")
+            d = json.loads(descifrar(blob, clave or ""))
+            tablas, cfg = d["tablas"], d.get("config", {})
+        except Exception:
+            return {"estado": "clave"}
+        try:
+            with self._lock:
+                for t in TABLAS:
+                    cols = self._cols(t)
+                    self._db.execute(f"DELETE FROM {t}")
+                    for r in tablas.get(t, []):
+                        r = {c: v for c, v in r.items() if c in cols}
+                        self._db.execute(f"INSERT INTO {t}({','.join(r)}) VALUES({','.join('?' * len(r))})", tuple(r.values()))
+                for k in ("tema", "fondo", "cerrar_bandeja"):
+                    if isinstance(cfg.get(k), str):
+                        self._db.execute("INSERT OR REPLACE INTO config(k,v) VALUES(?,?)", (k, cfg[k]))
+                self._db.commit()
+            self.cerrar_bandeja = self._cfg("cerrar_bandeja") == "1"
+        except Exception:
+            self._db.rollback()
+            return {"estado": "error"}
+        return {"estado": "ok"}
+
+    # ---- imagen de fondo ----
+    def elegir_fondo(self):
+        if self._bloqueada:
+            return None
+        ruta = dialogo("OPEN", file_types=("Imágenes (*.jpg;*.jpeg;*.png)",))
+        if not ruta:
+            return {"estado": "cancelado"}
+        try:
+            if os.path.getsize(ruta) > 25 * 2**20:
+                return {"estado": "grande"}
+            if Image:
+                with Image.open(ruta) as im:
+                    im = im.convert("RGB")
+                    im.thumbnail((1920, 1080))  # menos RAM: nunca se guarda mayor que Full HD
+                    buf = io.BytesIO()
+                    im.save(buf, "JPEG", quality=82, optimize=True)
+                datos, mime = buf.getvalue(), "jpeg"
+            else:
+                if os.path.getsize(ruta) > 3 * 2**20:
+                    return {"estado": "grande"}
+                with open(ruta, "rb") as f:
+                    datos = f.read()
+                mime = "png" if ruta.lower().endswith(".png") else "jpeg"
+            url = f"data:image/{mime};base64," + base64.b64encode(datos).decode()
+        except Exception:
+            return {"estado": "error"}
+        self._set_cfg("fondo", url)
+        return {"estado": "ok", "url": url}
+
+    def fondo(self):
+        return None if self._bloqueada else self._cfg("fondo")
+
+    def quitar_fondo(self):
+        if not self._bloqueada:
+            with self._lock:
+                self._db.execute("DELETE FROM config WHERE k='fondo'")
+                self._db.commit()
+        return True
+
+    # ---- contraseña al abrir ----
+    def _verificar(self, clave):
+        try:
+            d = json.loads(self._cfg("lock"))
+            return hmac.compare_digest(derivar(clave or "", base64.b64decode(d["s"])), base64.b64decode(d["h"]))
+        except Exception:
+            return False
+
+    def bloqueo_estado(self):
+        return {"activo": bool(self._cfg("lock")), "bloqueada": self._bloqueada}
+
+    def desbloquear(self, clave):
+        time.sleep(min(10, self._fallos * 1.5))  # freno contra fuerza bruta
+        if self._verificar(clave):
+            self._bloqueada, self._fallos = False, 0
+            return True
+        self._fallos += 1
+        return False
+
+    def bloquear(self):
+        if self._cfg("lock"):
+            self._bloqueada = True
+        return True
+
+    def poner_clave(self, actual, nueva):
+        if self._bloqueada or AESGCM is None:
+            return {"estado": "error"}
+        if self._cfg("lock") and not self._verificar(actual):
+            return {"estado": "mala"}
+        if len(nueva or "") < 6:
+            return {"estado": "corta"}
+        sal = secrets.token_bytes(16)
+        self._set_cfg("lock", json.dumps({"s": base64.b64encode(sal).decode(), "h": base64.b64encode(derivar(nueva, sal)).decode()}))
+        return {"estado": "ok"}
+
+    def quitar_clave(self, actual):
+        if self._bloqueada or not self._verificar(actual):
+            return {"estado": "mala"}
+        with self._lock:
+            self._db.execute("DELETE FROM config WHERE k='lock'")
+            self._db.commit()
+        return {"estado": "ok"}
+
+    # ---- desinstalar ----
+    def desinstalar(self):
+        """Abre el desinstalador (unins000.exe, creado por el instalador) y cierra el programa."""
+        if self._bloqueada:
+            return None
+        exe = os.path.join(os.path.dirname(sys.executable), "unins000.exe")
+        if not getattr(sys, "frozen", False):
+            return {"estado": "no_instalado"}
+        if not os.path.exists(exe):
+            return {"estado": "sin_desinstalador"}
+        subprocess.Popen([exe])
+        self.saliendo = True
+        webview.windows[0].destroy()
+        return {"estado": "ok"}
+
+    # ---- actualizador ----
+    def buscar_actualizacion(self):
+        if not UPDATE_URL.startswith("https://"):
+            return {"estado": "sin_url", "version": VERSION}
+        try:
+            with urllib.request.urlopen(UPDATE_URL, timeout=8) as r:
+                self._info = json.load(r)
+            nueva = tuple(int(x) for x in str(self._info["version"]).split("."))
+            actual = tuple(int(x) for x in VERSION.split("."))
+        except Exception:
+            return {"estado": "error", "version": VERSION}
+        return {"estado": "nueva" if nueva > actual else "al_dia", "version": str(self._info["version"])}
+
+    def actualizar(self):
+        """Descarga el instalador, verifica su SHA-256 y lo ejecuta en silencio."""
+        url = str(self._info.get("url", ""))
+        esperado = str(self._info.get("sha256", "")).lower()
+        if not getattr(sys, "frozen", False):
+            return {"estado": "no_instalado"}
+        if not url.startswith("https://") or not re.fullmatch(r"[0-9a-f]{64}", esperado):
+            return {"estado": "error"}
+        try:
+            nuevo = os.path.join(tempfile.mkdtemp(), "Instalar_MiOrganizador.exe")
+            urllib.request.urlretrieve(url, nuevo)
+            h = hashlib.sha256()
+            with open(nuevo, "rb") as f:
+                for b in iter(lambda: f.read(1 << 20), b""):
+                    h.update(b)
+            if not hmac.compare_digest(h.hexdigest(), esperado):
+                os.remove(nuevo)
+                return {"estado": "hash"}
+            subprocess.Popen([nuevo, "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS"])
+            self.saliendo = True
+            webview.windows[0].destroy()
+        except Exception:
+            return {"estado": "error"}
+        return {"estado": "ok"}
+
+
+HTML = r"""<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><title>Mi Organizador</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<style>
+:root{--bg1:#0d1033;--bg2:#3a2272;--panel:rgba(20,18,50,.78);--ps:#141232;--line:#8b6cff;--acc:#8b6cff;--nav:#1b1748;--txt:#eceaff;--mut:color-mix(in srgb,var(--txt) 58%,transparent);--rad:26px;--stars:radial-gradient(circle at 84% 9%,#fff 0 22px,#dfe6ff 23px 34px,transparent 35px),radial-gradient(1px 1px at 20% 15%,#fff,transparent),radial-gradient(1px 1px at 45% 8%,#fff,transparent),radial-gradient(1.5px 1.5px at 65% 22%,#fff,transparent),radial-gradient(1px 1px at 10% 40%,#fff,transparent),radial-gradient(1px 1px at 92% 35%,#fff,transparent);--ok:#3ddc84;--gold:#ffc233;--blue:#4cb6ff;--danger:#ff6b8a}
+*{box-sizing:border-box}
+html,body{min-height:100%}
+html{font-size:calc(16px*var(--fs,1))}
+body{margin:0;font-family:"Segoe UI",Nunito,system-ui,sans-serif;color:var(--txt);background:var(--bg1)}
+body::before{content:"";position:fixed;inset:0;z-index:-1;background:var(--stars),linear-gradient(180deg,var(--bg1),var(--bg2))}
+main{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:60px 20px 64px;max-width:1700px;margin:0 auto}
+@media(max-width:1250px){main{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.panel{background:var(--panel);border:2px solid var(--line);border-radius:var(--rad);box-shadow:0 0 28px color-mix(in srgb,var(--line) 35%,transparent);display:flex;flex-direction:column;height:calc(100vh - 124px);min-height:400px}
+.ph{display:flex;align-items:center;gap:10px;padding:14px 16px 10px;border-bottom:1px solid rgba(255,255,255,.12);margin:0 6px}
+.ph .ic{font-size:1.5rem}.ph h2{font-size:1.05rem;margin:0;flex:1;font-weight:700}
+.add{background:none;border:0;color:var(--txt);font-size:1.8rem;line-height:1;cursor:pointer;border-radius:10px;width:38px;height:38px}
+.add:hover,.ib:hover{background:rgba(255,255,255,.12)}
+.list{list-style:none;margin:0;padding:10px 12px;overflow:auto;flex:1}
+.item{padding:9px 10px;margin-bottom:8px;background:rgba(255,255,255,.06);border:1px solid transparent;border-radius:14px}
+.item.off{opacity:.5}
+.item.bst{border-color:rgba(255,194,51,calc(.95*var(--b)));box-shadow:0 0 calc(22px*var(--b)) rgba(255,194,51,calc(.7*var(--b)));animation:pulso 1.6s ease-in-out infinite}
+@keyframes pulso{50%{background:rgba(255,194,51,.16)}}
+.top{display:flex;align-items:center;gap:9px}
+.body{flex:1;min-width:0}.t{overflow-wrap:anywhere}
+.item.done .t{text-decoration:line-through;color:var(--mut)}
+.sub{font-size:.8rem;color:var(--mut);margin-top:2px}
+.rk{flex:none;min-width:30px;text-align:center;font-size:.75rem;font-weight:700;padding:3px 6px;border-radius:9px;background:color-mix(in srgb,var(--acc) 35%,transparent);color:var(--txt)}
+.pg{display:flex;align-items:center;gap:6px;margin-top:6px}.pg b{font-size:.8rem;min-width:38px;text-align:right}
+.bar{flex:1;height:8px;background:rgba(255,255,255,.14);border-radius:9px;overflow:hidden}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,var(--gold),#ff9d3d);transition:width .2s}
+.chk{appearance:none;width:24px;height:24px;border:2px solid var(--line);border-radius:7px;cursor:pointer;flex:none;display:grid;place-content:center}
+.chk:checked{background:var(--ok);border-color:var(--ok)}.chk:checked::after{content:"✓";color:#0b2a17;font-weight:800}
+.chk:disabled{opacity:.4;cursor:default}
+.acts{display:flex;justify-content:flex-end;gap:2px;margin-top:2px;opacity:.5}
+.item:hover .acts,.item:focus-within .acts{opacity:1}
+.ib{background:none;border:0;color:var(--mut);cursor:pointer;font-size:.9rem;padding:4px 7px;border-radius:8px;min-width:28px}
+.cal{flex:none;width:44px;text-align:center;border-radius:10px;background:rgba(76,182,255,.18);padding:4px 0;line-height:1.1}
+.cal b{display:block;font-size:1.15rem}.cal span{font-size:.7rem;text-transform:uppercase;color:var(--blue)}
+.cd{display:inline-block;margin-top:4px;font-size:.75rem;font-weight:700;padding:2px 8px;border-radius:9px;background:rgba(255,255,255,.12)}
+.cd.hoy{background:var(--ok);color:#0b2a17}.cd.pronto{background:var(--gold);color:#3a2900}
+form.ed{display:flex;flex-direction:column;gap:8px;width:100%}
+input[type=text],input[type=number],input[type=date],input[type=time],input[type=password],select{width:100%;background:#120f33;color:var(--txt);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font:inherit;color-scheme:dark}
+input[type=range]{width:100%;accent-color:var(--gold)}
+.row{display:flex;gap:8px}.row label{flex:1}
+label.sub,.sub label{display:block}
+.btn{border:0;border-radius:10px;padding:8px 14px;font:inherit;font-weight:600;cursor:pointer;background:var(--acc);color:#fff}.btn.g{background:rgba(255,255,255,.12)}
+.dchip{position:relative;flex:1}.dchip input{position:absolute;opacity:0;inset:0;cursor:pointer}.dchip span{display:block;text-align:center;padding:8px 0;border:1px solid var(--line);border-radius:10px}.dchip input:checked+span{background:var(--acc);color:#fff}.dchip input:focus-visible+span{outline:2px solid var(--blue)}.err{color:var(--danger)!important}
+.empty{color:var(--mut);text-align:center;padding:30px 10px}
+.foot{padding:0 16px 12px;text-align:right}
+#upd{position:fixed;right:12px;bottom:8px;display:flex;align-items:center;gap:8px;font-size:.8rem;color:var(--mut);background:var(--nav);padding:6px 10px;border-radius:14px}
+#upd .btn{padding:5px 10px;font-size:.78rem}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+#tabs,#tablero{display:none}
+.tab{flex:1;border:0;background:none;color:var(--mut);font:inherit;font-weight:600;font-size:.78rem;padding:9px 2px;border-radius:12px 12px 0 0;cursor:pointer;position:relative}
+.tab.on{background:var(--ps);color:var(--txt)}
+.tab.dot::after{content:"";position:absolute;top:6px;right:6px;width:8px;height:8px;border-radius:50%;background:var(--gold);box-shadow:0 0 8px var(--gold)}
+#tablero{perspective:600px;background:#05060f;border:2px solid var(--line);border-radius:12px;padding:6px 8px;font-family:Consolas,"Courier New",monospace;font-size:.78rem;color:#ffd54a;min-height:122px}
+.fr{display:flex;gap:10px;height:26px;align-items:center;border-bottom:1px solid rgba(255,255,255,.08);overflow:hidden;white-space:nowrap}
+.fr b{flex:none;min-width:104px}.fr b.ok{color:var(--ok)}.fr b.go{color:#ff7a59}.fr b.mut{color:#7d7aa8}
+.fr span{overflow:hidden;text-overflow:ellipsis;text-transform:uppercase}
+.item.bst::before{content:attr(data-m);display:block;font-size:.78rem;color:var(--gold);margin-bottom:4px;opacity:min(1,calc(var(--b)*2))}
+.row{flex-wrap:wrap}
+#pers{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.55);display:grid;place-items:center}
+#pers[hidden]{display:none}
+#pers .card{background:var(--ps);border:2px solid var(--line);border-radius:var(--rad);padding:18px;width:min(420px,92vw);max-height:86vh;overflow:auto}
+#pers h3{margin:0 0 10px}
+.pf{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:8px 0;font-size:.9rem}
+.pf input[type=color]{width:46px;height:28px;padding:0;border:1px solid var(--line);border-radius:6px;background:none}
+.pf input[type=range]{width:50%}.pf select{width:auto}.pf input[type=password],.pf input[type=text]{width:55%}
+#pers h4{margin:14px 0 2px;font-size:.95rem}
+#fondo{position:fixed;inset:-30px;z-index:-1;display:none;background-repeat:no-repeat}
+#fondo::after{content:"";position:absolute;inset:0;background:var(--velo,transparent)}
+#dlg{position:fixed;inset:0;z-index:25;background:rgba(0,0,0,.6);display:grid;place-items:center}
+#lock{position:fixed;inset:0;z-index:40;background:var(--bg1);display:grid;place-items:center}
+#dlg[hidden],#lock[hidden]{display:none}
+#dlg .card,#lock .card{background:var(--ps);border:2px solid var(--line);border-radius:var(--rad);padding:18px;width:min(400px,92vw);display:flex;flex-direction:column;gap:10px}
+#dlg h3,#lock h3{margin:0}
+@media(max-width:700px){
+ main{grid-template-columns:1fr;padding:6px 10px 58px}
+ #tabs{display:flex;position:sticky;top:0;z-index:5;background:var(--nav);padding:6px 6px 0;gap:3px}
+ #tablero{display:block;margin:8px 10px 0}
+ .panel:not(.act){display:none}
+ .panel{height:calc(100vh - 262px);min-height:260px}
+ #upd{left:8px;right:8px;justify-content:flex-end;flex-wrap:wrap}
+}
+</style></head><body>
+<div id="fondo"></div>
+<nav id="tabs" aria-label="Ficheros"></nav>
+<div id="tablero" aria-hidden="true"></div>
+<main>
+<section class="panel" id="metas"></section>
+<section class="panel" id="rutinas"></section>
+<section class="panel" id="todos"></section>
+<section class="panel" id="eventos"></section>
+</main>
+<div id="upd"><span id="ver"></span><button class="btn g" id="bpers" title="Personalizar" aria-label="Personalizar">🎨</button><button class="btn g" id="bres">Respaldar</button><button class="btn g" id="brest">Restaurar</button><button class="btn g" id="bupd">Buscar actualizaciones</button></div>
+<div id="pers" hidden></div>
+<div id="dlg" hidden></div>
+<div id="lock" hidden><form id="lkf" class="card"><h3>🔒 Mi Organizador</h3><input id="lk" type="password" autocomplete="off" placeholder="Contraseña" aria-label="Contraseña"><button class="btn">Entrar</button><div id="lkm" class="sub"></div></form></div>
+<script>
+const ESPERA_MIN=3, ESPERA_MAX=25, DECAY_MIN=[3,8]; // minutos: espera aleatoria entre sorpresas y cuánto tardan en volver a su lugar
+const cfg={metas:{icon:"🏆",title:"Mis Metas",empty:"Aún no tienes metas. Pulsa + para crear la primera."},
+rutinas:{icon:"🔄",title:"Mis Rutinas",empty:"Sin rutinas. Pulsa + para añadir una."},
+todos:{icon:"✅",title:"Cosas por Hacer del Día",empty:"Nada pendiente. Pulsa + para añadir una tarea."},
+eventos:{icon:"📅",title:"Eventos",empty:"Sin eventos. Pulsa + para añadir uno."}};
+const K=Object.keys(cfg),P3=K.slice(0,3);
+const esPend={metas:x=>x.prog<100,rutinas:x=>x.activa&&!x.hecha,todos:x=>!x.done};
+let data={metas:[],rutinas:[],todos:[],eventos:[]},editing={},boost=null,ultimo=null,pausa=false,tab="metas",bi=0;K.forEach(k=>editing[k]=null);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const iso=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
+const dias=n=>n+(n==1?" día":" días");
+const FREQS=["Todos los días","Días específicos","Lunes a viernes","Fines de semana","Intercalado"];
+const REP=["No se repite","Cada semana","Cada mes","Cada año"];
+const NOM=["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"],MES=["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"];
+const freqTxt=r=>r.freq==="Intercalado"?dias(r.on_days)+" sí, "+dias(r.off_days)+" no":r.freq==="Días específicos"?(r.dias||"").split(",").filter(Boolean).map(i=>NOM[i]).join(", "):r.freq;
+const call=async(m,...a)=>{await window.pywebview.api[m](...a);await cargar()};
+async function cargar(){data=await window.pywebview.api.listar();renderAll()}
+
+function cuenta(e){const n=e.faltan;if(e.pasado)return["Ya pasó",""];if(n===0)return["Hoy","hoy"];if(n===1)return["Mañana","pronto"];
+ if(n<7)return["En "+n+" días","pronto"];const w=Math.floor(n/7),r=n%7;return["En "+w+(w==1?" semana":" semanas")+(r?" y "+r+" d":""),""]}
+
+// orden visual: pendientes por prioridad (con el impulso temporal), luego lo hecho/en descanso
+function lista(k){
+ if(k==="eventos")return data[k];
+ const P=esPend[k],l=data[k],pend=l.filter(P),rest=l.filter(x=>!P(x)).sort((a,b)=>(a.activa===false)-(b.activa===false));
+ l.forEach(x=>x._b=0);
+ if(boost&&boost.k===k){const b=boost,idx=pend.findIndex(x=>x.id===b.id),p=(Date.now()-b.t0)/b.dur;
+  if(idx<0||p>=1)boost=null;
+  else{const[it]=pend.splice(idx,1);pend.splice(Math.round(idx*p),0,it);it._b=1-p;it._m=b.msg}}
+ return pend.concat(rest)}
+
+setInterval(()=>{const b=boost;if(b&&!pausa&&!editing[b.k]){render(b.k);if(!boost)tabsUI()}},10000);
+
+function formHTML(k,it){it=it||{};const n=data[k].length;let x="";
+ const pr=P3.includes(k)?`<label class="sub">Prioridad (1 = la más alta)<input type="number" name="prio" min="1" max="${it.id?n:n+1}" value="${it.prio||n+1}"></label>`:"";
+ if(k==="metas")x=`<label class="sub">Progreso: <span class="pv">${it.prog||0}</span>%<input type="range" name="prog" min="0" max="100" step="1" value="${it.prog||0}"></label>`;
+ if(k==="rutinas"){const f=it.freq||FREQS[0];
+  x=`<select name="freq" aria-label="Frecuencia">${FREQS.map(o=>`<option${f===o?" selected":""}>${o}</option>`).join("")}</select>
+  <div class="dsem" style="display:${f==="Días específicos"?"block":"none"}"><div class="row">${["L","M","X","J","V","S","D"].map((c,i)=>`<label class="dchip"><input type="checkbox" name="dias" value="${i}" aria-label="${NOM[i]}" ${(it.dias||"").split(",").includes(String(i))?"checked":""}><span>${c}</span></label>`).join("")}</div><div class="sub err" hidden>Elige al menos un día</div></div>
+  <div class="inter" style="display:${f==="Intercalado"?"block":"none"}"><div class="row">
+  <label class="sub">Días sí<input type="number" name="on_days" min="1" max="30" value="${it.on_days||1}"></label>
+  <label class="sub">Días no<input type="number" name="off_days" min="1" max="30" value="${it.off_days||1}"></label></div>
+  <label class="sub">Primer día activo<input type="date" name="start" value="${it.start||iso()}"></label></div>`}
+ if(k==="eventos")x=`<div class="row"><label class="sub">Fecha<input type="date" name="fecha" required value="${it.fecha||iso()}"></label><label class="sub">Hora<input type="time" name="hora" value="${it.hora||""}"></label></div>
+  <input type="text" name="lugar" maxlength="80" placeholder="Lugar (opcional)" value="${esc(it.lugar||"")}">
+  <input type="text" name="notas" maxlength="160" placeholder="Notas (opcional)" value="${esc(it.notas||"")}">
+  <select name="repite" aria-label="Repetir">${REP.map(o=>`<option${it.repite===o?" selected":""}>${o}</option>`).join("")}</select>`;
+ return `<form class="ed" data-k="${k}" data-id="${it.id||""}"><input type="text" name="text" maxlength="120" required placeholder="${k==="eventos"?"¿Qué evento es?":"Escribe aquí…"}" value="${esc(it.text||"")}">${pr}${x}<div class="row"><button class="btn" type="submit">Guardar</button><button class="btn g" type="button" data-act="cancel">Cancelar</button></div></form>`}
+
+const acts=(it,m=true)=>`<div class="acts">${m?`<button class="ib" data-act="up" data-id="${it.id}" aria-label="Subir prioridad" title="Más prioridad">▲</button><button class="ib" data-act="down" data-id="${it.id}" aria-label="Bajar prioridad" title="Menos prioridad">▼</button>`:""}<button class="ib" data-act="edit" data-id="${it.id}" aria-label="Editar">✏️</button><button class="ib" data-act="del" data-id="${it.id}" aria-label="Borrar">🗑️</button></div>`;
+const rk=it=>`<span class="rk" title="Posición de prioridad">#${it.prio}</span>`;
+
+function itemHTML(k,it){
+ if(editing[k]===it.id)return `<li class="item" data-id="${it.id}">${formHTML(k,it)}</li>`;
+ const at=`data-id="${it.id}" style="--b:${it._b||0}" data-m="${esc(it._m||"")}"`,bs=it._b>0?" bst":"";
+ if(k==="metas")return `<li class="item${bs}${it.prog>=100?" done":""}" ${at}><div class="top">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div></div></div><div class="pg"><button class="ib" data-act="prog" data-d="-1" data-id="${it.id}" aria-label="Restar 1%">−</button><div class="bar"><i style="width:${it.prog}%"></i></div><button class="ib" data-act="prog" data-d="1" data-id="${it.id}" aria-label="Sumar 1%">+</button><b>${it.prog}%</b></div>${acts(it)}</li>`;
+ if(k==="rutinas")return `<li class="item${bs}${it.hecha?" done":""}${it.activa?"":" off"}" ${at}><div class="top"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${it.hecha?"checked":""} ${it.activa?"":"disabled"} aria-label="Hecha">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${esc(freqTxt(it))}${it.activa?"":" · descansa"}${it.streak?" · racha "+it.streak:""}</div></div></div>${acts(it)}</li>`;
+ if(k==="todos")return `<li class="item${bs}${it.done?" done":""}" ${at}><div class="top"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${it.done?"checked":""} aria-label="Completada">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div></div></div>${acts(it)}</li>`;
+ const[c,cl]=cuenta(it),[y,m,d]=it.prox.split("-");
+ return `<li class="item${it.pasado?" off":""}" data-id="${it.id}"><div class="top"><div class="cal"><b>${+d}</b><span>${MES[m-1]}</span></div><div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${[it.hora,it.lugar?"📍 "+esc(it.lugar):"",it.repite!==REP[0]?"↻ "+it.repite:""].filter(Boolean).join(" · ")}</div>${it.notas?`<div class="sub">${esc(it.notas)}</div>`:""}<span class="cd ${cl}">${c}</span></div></div>${acts(it,false)}</li>`}
+
+function render(k){
+ const el=document.getElementById(k),c=cfg[k],l=lista(k),old={};
+ el.querySelectorAll("li[data-id]").forEach(li=>old[li.dataset.id]=li.getBoundingClientRect().top);
+ const sc=(el.querySelector(".list")||{}).scrollTop||0;
+ let h=`<div class="ph"><span class="ic">${c.icon}</span><h2>${c.title}</h2><button class="add" data-act="new" aria-label="Añadir a ${c.title}">+</button></div><ul class="list">`;
+ if(editing[k]==="new")h+=`<li class="item">${formHTML(k)}</li>`;
+ h+=l.map(i=>itemHTML(k,i)).join("");
+ h+="</ul>";
+ if(k==="todos"&&l.some(t=>t.done))h+=`<div class="foot"><button class="btn g" data-act="clear">Borrar completadas</button></div>`;
+ if(k==="eventos"&&l.some(t=>t.pasado))h+=`<div class="foot"><button class="btn g" data-act="clearev">Borrar pasados</button></div>`;
+ el.innerHTML=h;
+ const ul=el.querySelector(".list");ul.scrollTop=sc;
+ ul.querySelectorAll("li[data-id]").forEach(li=>{const o=old[li.dataset.id];if(o==null||!li.animate)return;
+  const dy=o-li.getBoundingClientRect().top;if(Math.abs(dy)>1)li.animate([{transform:`translateY(${dy}px)`},{transform:"none"}],{duration:700,easing:"cubic-bezier(.2,.8,.2,1)"})});
+ const f=el.querySelector("input[type=text]");if(f&&editing[k])f.focus()}
+const renderAll=()=>{K.forEach(render);tabsUI();tablero()};
+
+document.addEventListener("click",async e=>{
+ const b=e.target.closest("[data-act]");if(!b||!b.closest(".panel"))return;
+ const k=b.closest(".panel").id,id=+b.dataset.id,a=b.dataset.act;
+ if(a==="new"){editing[k]="new";render(k)}
+ else if(a==="cancel"){editing[k]=null;render(k)}
+ else if(a==="edit"){editing[k]=id;render(k)}
+ else if(a==="del"){
+  if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent="¿Borrar?";setTimeout(()=>{b.dataset.sure="0";b.textContent="🗑️"},2500);return}
+  await call("borrar",k,id)}
+ else if(a==="toggle")await call("alternar",k,id);
+ else if(a==="prog")await call("ajustar",id,+b.dataset.d*(e.shiftKey?10:1));
+ else if(a==="up"||a==="down"){const it=data[k].find(x=>x.id===id),P=esPend[k],g=data[k].filter(x=>P(x)===P(it)),j=g.indexOf(it)+(a==="up"?-1:1);if(g[j])await call("colocar",k,id,g[j].prio)}
+ else if(a==="clear")await call("limpiar");
+ else if(a==="clearev")await call("limpiar_eventos")});
+document.addEventListener("submit",async e=>{e.preventDefault();
+ const f=e.target,k=f.dataset.k,fd=new FormData(f),o=Object.fromEntries(fd);o.dias=fd.getAll("dias").join(",");
+ if(o.freq==="Días específicos"&&!o.dias){f.querySelector(".err").hidden=false;return}
+ if(f.dataset.id)o.id=+f.dataset.id;
+ editing[k]=null;await call("guardar",k,o)});
+document.addEventListener("input",e=>{if(e.target.name==="prog")e.target.parentElement.querySelector(".pv").textContent=e.target.value});
+document.addEventListener("change",e=>{if(e.target.name==="freq"){const f=e.target.closest("form"),v=e.target.value;f.querySelector(".inter").style.display=v==="Intercalado"?"block":"none";f.querySelector(".dsem").style.display=v==="Días específicos"?"block":"none"}});
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){$("pers").hidden=true;K.forEach(k=>editing[k]=null);renderAll()}});
+
+const $=id=>document.getElementById(id);
+async function upd(silent){const b=$("bupd"),s=$("ver");b.disabled=true;s.textContent="Buscando…";
+ const r=await window.pywebview.api.buscar_actualizacion();b.disabled=false;
+ if(silent===true&&r.estado!=="nueva"){s.textContent="v"+r.version;return}
+ const m={sin_url:"Actualizador sin configurar (v"+r.version+")",error:"No se pudo comprobar",al_dia:"Estás al día (v"+r.version+")",nueva:"Nueva versión "+r.version};
+ s.textContent=m[r.estado];
+ if(r.estado==="nueva"){b.textContent="Actualizar ahora";b.onclick=async()=>{b.disabled=true;s.textContent="Descargando…";const x=await window.pywebview.api.actualizar();if(x.estado==="no_instalado")s.textContent="Solo funciona en el programa instalado";else if(x.estado==="hash")s.textContent="Verificación de seguridad fallida: se canceló";else if(x.estado==="error")s.textContent="Error al actualizar";b.disabled=false}}}
+$("bupd").onclick=()=>upd();
+$("bres").onclick=async()=>{const v=await pedir("Respaldo cifrado",[["k","Llave"],["k2","Repetir llave"]],"Elige una llave de al menos 8 caracteres o genera una y guárdala. Sin la llave NO se puede recuperar el respaldo.",true);
+ if(!v)return;if(v.k!==v.k2){msg("Las llaves no coinciden");return}
+ const r=await window.pywebview.api.respaldar(v.k);
+ msg({ok:"Respaldo cifrado guardado",corta:"La llave debe tener al menos 8 caracteres",sin_cripto:"Falta el módulo de cifrado",error:"No se pudo guardar"}[r&&r.estado]||"")};
+$("brest").onclick=async()=>{const v=await pedir("Restaurar respaldo",[["k","Llave del respaldo"]],"Esto reemplazará tus datos actuales.");
+ if(!v)return;const r=await window.pywebview.api.restaurar(v.k);
+ msg({ok:"Datos restaurados",clave:"Llave incorrecta o archivo dañado",sin_cripto:"Falta el módulo de cifrado",error:"No se pudo restaurar"}[r&&r.estado]||"");
+ if(r&&r.estado==="ok"){await cfgInit();await cargar();await cargarFondo()}};
+// ---- sorpresas aleatorias (como la música de Minecraft) ----
+const FRASES=["✨ ¿Y si empiezas por esto?","🎲 Quizá hoy toca esto","🌙 Un empujoncito: mira esto","⭐ Coincidencia: esto te esperaba","🍀 Prueba con esto ahora"];
+const rnd=(a,b)=>a+Math.random()*(b-a);
+function sorpresa(){
+ const c=[];P3.forEach(k=>data[k].filter(esPend[k]).forEach(x=>c.push({k,id:x.id})));
+ const mismo=(a,b)=>a&&a.k===b.k&&a.id===b.id,pool=c.filter(x=>!mismo(ultimo,x)),f=pool.length?pool:c,s=f[Math.floor(Math.random()*f.length)];
+ if(!s)return;
+ ultimo=s;const ant=boost&&boost.k;
+ boost={...s,t0:Date.now(),dur:rnd(...DECAY_MIN)*60000,msg:FRASES[Math.floor(Math.random()*FRASES.length)]};
+ if(!editing[s.k])render(s.k);
+ if(ant&&ant!==s.k&&!editing[ant])render(ant);
+ tabsUI()}
+function programar(){setTimeout(()=>{if(!pausa)sorpresa();programar()},rnd(ESPERA_MIN,ESPERA_MAX)*60000)}
+function pausar(v){pausa=v;if(v)window.pywebview.api.bloqueo_estado().then(e=>{if(e.bloqueada)entrar()});else entrar()}
+document.addEventListener("visibilitychange",()=>pausar(document.hidden));
+
+// ---- ficheros (pantalla pequeña) y tablero tipo aeropuerto ----
+const compacto=()=>matchMedia("(max-width:700px)").matches;
+const ETQ={metas:"Metas",rutinas:"Rutinas",todos:"Cosas por hacer",eventos:"Eventos"};
+function tabsUI(){
+ $("tabs").innerHTML=K.map(k=>`<button class="tab${k===tab?" on":""}${boost&&boost.k===k&&k!==tab?" dot":""}" data-tab="${k}">${ETQ[k]}</button>`).join("");
+ K.forEach(k=>$(k).classList.toggle("act",k===tab))}
+$("tabs").onclick=e=>{const b=e.target.closest("[data-tab]");if(b){tab=b.dataset.tab;bi=0;tabsUI();tablero(true)}};
+matchMedia("(max-width:700px)").addEventListener("change",()=>tablero(true));
+function estado(k,it){
+ if(k==="metas")return it.prog>=100?["ATERRIZÓ","ok"]:["EN VUELO "+it.prog+"%",""];
+ if(k==="rutinas")return it.hecha?["SALIÓ","ok"]:it.activa?["POR SALIR",""]:["EN TIERRA","mut"];
+ if(k==="todos")return it.done?["SALIÓ","ok"]:it.prio===1?["ABORDANDO","go"]:["EN ESPERA",""];
+ return it.pasado?["SALIÓ","ok"]:it.faltan===0?["ABORDANDO","go"]:["LLEGA EN "+it.faltan+" D",""]}
+function tablero(anim){
+ const el=$("tablero");if(!compacto()||pausa){el.innerHTML="";return}
+ const l=lista(tab),n=l.length;
+ el.innerHTML=Array.from({length:4},(_,j)=>{if(j>=n)return `<div class="fr"></div>`;const it=l[(bi+j)%n],[s,c]=estado(tab,it);return `<div class="fr"><b class="${c}">${s}</b><span>${esc(it.text)}</span></div>`}).join("");
+ if(anim)[...el.children].forEach((f,j)=>f.animate([{transform:"rotateX(-90deg)",opacity:0},{transform:"none",opacity:1}],{duration:380,delay:j*90,easing:"ease-out",fill:"backwards"}))}
+function tickTablero(){setTimeout(()=>{if(!pausa&&compacto()&&data[tab].length>4){bi=(bi+1+Math.floor(Math.random()*2))%data[tab].length;tablero(true)}tickTablero()},rnd(3000,6000))}
+
+// ---- personalización ----
+const TEMAS={
+ noche:{bg1:"#0d1033",bg2:"#3a2272",panel:"#141232",pa:78,line:"#8b6cff",txt:"#eceaff",acc:"#8b6cff",nav:"#1b1748",win:"#0d1033",rad:26,fs:100,decor:true},
+ bosque:{bg1:"#07200f",bg2:"#1d4d2b",panel:"#0c2616",pa:80,line:"#4cc38a",txt:"#e8fff0",acc:"#2fa86b",nav:"#0f3320",win:"#07200f",rad:22,fs:100,decor:true},
+ atardecer:{bg1:"#2b0f3a",bg2:"#a8431f",panel:"#2a1230",pa:76,line:"#ff9d5c",txt:"#fff1e6",acc:"#e8683a",nav:"#3b1740",win:"#2b0f3a",rad:26,fs:100,decor:true},
+ oceano:{bg1:"#03152e",bg2:"#0d5c8c",panel:"#06223f",pa:78,line:"#4cb6ff",txt:"#e8f6ff",acc:"#1f8fd6",nav:"#082a4d",win:"#03152e",rad:26,fs:100,decor:true},
+ carbon:{bg1:"#0e0e10",bg2:"#1c1c22",panel:"#18181c",pa:90,line:"#55555f",txt:"#f0f0f2",acc:"#6b7cff",nav:"#222228",win:"#0e0e10",rad:14,fs:100,decor:false}};
+const MODOS={cubrir:"Cubrir pantalla",ajustar:"Ajustar completa",mosaico:"Mosaico",centrar:"Tamaño original"};
+const CAMPOS=[["bg1","Fondo (arriba)","color"],["bg2","Fondo (abajo)","color"],["panel","Recuadros","color"],["pa","Transparencia de recuadros","range",30,100],["line","Borde de recuadros","color"],["txt","Texto","color"],["acc","Botones y acentos","color"],["nav","Barras de navegación","color"],["win","Barra y borde de la ventana","color"],["rad","Esquinas","range",4,36],["fs","Tamaño del texto","range",80,130],["decor","Luna y estrellas","check"]];
+const CFONDO=[["bmodo","Ajuste","select"],["bzoom","Zoom (%)","range",100,300],["bgx","Posición horizontal","range",0,100],["bgy","Posición vertical","range",0,100],["bvelo","Oscurecer (para leer mejor)","range",0,90],["bblur","Desenfoque","range",0,20],["bbri","Brillo","range",50,150],["bsat","Saturación (0 = blanco y negro)","range",0,200]];
+const BG0={bmodo:"cubrir",bzoom:100,bgx:50,bgy:50,bvelo:35,bblur:0,bbri:100,bsat:100},pickB=o=>Object.fromEntries(Object.keys(BG0).map(k=>[k,o[k]]));
+let tema={...TEMAS.noche,...BG0},cerrarBandeja=false,hayBandeja=false,fondoURL="",fondoAp="",bloqueoActivo=false,instalado=false;
+const hexA=(h,a)=>{const n=parseInt(h.slice(1),16);return `rgba(${n>>16},${n>>8&255},${n&255},${a})`};
+function aplicar(t){const s=document.documentElement.style,v=(k,x)=>s.setProperty(k,x);
+ v("--bg1",t.bg1);v("--bg2",t.bg2);v("--panel",hexA(t.panel,t.pa/100));v("--ps",t.panel);v("--line",t.line);v("--txt",t.txt);v("--acc",t.acc);v("--nav",t.nav);v("--rad",t.rad+"px");v("--fs",t.fs/100);
+ if(t.decor)s.removeProperty("--stars");else v("--stars","none");aplicarFondo()}
+async function guardarTema(){const a=window.pywebview.api;await a.guardar_config(JSON.stringify(tema),cerrarBandeja);a.ventana_color(tema.win,tema.txt)}
+const campoHTML=([k,l,t,a,b])=>`<label class="pf"><span>${l}</span>${t==="check"?`<input type="checkbox" data-c="${k}" ${tema[k]?"checked":""}>`:t==="select"?`<select data-c="${k}">${Object.entries(MODOS).map(([v,n])=>`<option value="${v}"${tema[k]===v?" selected":""}>${n}</option>`).join("")}</select>`:`<input type="${t}" data-c="${k}" value="${tema[k]}" ${t==="range"?`min="${a}" max="${b}"`:""}>`}</label>`;
+function persUI(){$("pers").innerHTML=`<div class="card" role="dialog" aria-label="Personalizar"><h3>🎨 Personalizar</h3><div class="row">${Object.keys(TEMAS).map(n=>`<button class="btn g" data-pre="${n}">${n[0].toUpperCase()+n.slice(1)}</button>`).join("")}</div>
+ ${CAMPOS.map(campoHTML).join("")}
+ <h4>Imagen de fondo</h4><div class="row"><button class="btn g" data-fb="elegir">Elegir imagen…</button>${fondoURL?`<button class="btn g" data-fb="quitar">Quitar</button>`:""}</div>${fondoURL?CFONDO.map(campoHTML).join(""):""}
+ <h4>Seguridad</h4><div class="row">${bloqueoActivo?`<button class="btn g" data-seg="cambiar">Cambiar contraseña</button><button class="btn g" data-seg="quitar">Quitar</button>`:`<button class="btn g" data-seg="poner">Poner contraseña al abrir</button>`}</div>
+ ${hayBandeja?`<label class="pf"><span>Al cerrar la ventana</span><select id="cb"><option value="0">Salir</option><option value="1"${cerrarBandeja?" selected":""}>Enviar a la bandeja</option></select></label>`:""}
+ ${instalado?`<h4>Mantenimiento</h4><div class="row"><button class="btn g" data-mant="desinstalar">Desinstalar Mi Organizador</button></div>`:""}
+ <div class="row"><button class="btn g" data-pre="reset">Restablecer</button><button class="btn" id="pcl">Listo</button></div></div>`}
+$("pers").addEventListener("input",e=>{const k=e.target.dataset.c;if(!k)return;const t=e.target.type;tema[k]=t==="checkbox"?e.target.checked:t==="range"?+e.target.value:e.target.value;aplicar(tema)});
+$("pers").addEventListener("change",e=>{if(e.target.id==="cb")cerrarBandeja=e.target.value==="1";guardarTema()});
+$("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.pywebview.api;
+ if(d.pre){tema=d.pre==="reset"?{...TEMAS.noche,...BG0}:{...TEMAS[d.pre],...pickB(tema)};aplicar(tema);persUI();guardarTema()}
+ else if(d.fb==="elegir"){const r=await a.elegir_fondo();if(r&&r.estado==="ok"){fondoURL=r.url;aplicar(tema);persUI()}else msg({grande:"La imagen es demasiado grande",error:"No se pudo leer la imagen"}[r&&r.estado]||"")}
+ else if(d.fb==="quitar"){await a.quitar_fondo();fondoURL="";aplicar(tema);persUI()}
+ else if(d.mant){const b=e.target;if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent="¿Seguro? Pulsa otra vez";setTimeout(()=>{b.dataset.sure="0";b.textContent="Desinstalar Mi Organizador"},3000);return}
+  const r=await a.desinstalar();msg({no_instalado:"Solo disponible en el programa instalado",sin_desinstalador:"No se encontró el desinstalador"}[r&&r.estado]||"")}
+ else if(d.seg)await seguridad(d.seg);
+ else if(e.target.id==="pers"||e.target.id==="pcl")$("pers").hidden=true});
+$("bpers").onclick=()=>{persUI();$("pers").hidden=false};
+async function cfgInit(){const c=await window.pywebview.api.config();bloqueoActivo=(await window.pywebview.api.bloqueo_estado()).activo;tema={...TEMAS.noche,...BG0,...c.tema};cerrarBandeja=c.cerrar_bandeja;hayBandeja=c.bandeja;instalado=c.instalado;aplicar(tema)}
+const msg=t=>{$("ver").textContent=t};
+function aplicarFondo(){const f=$("fondo"),t=tema,st=f.style;
+ if(!fondoURL){st.display="none";if(fondoAp){st.backgroundImage="none";fondoAp=""}return}
+ if(fondoAp!==fondoURL){st.backgroundImage=`url("${fondoURL}")`;fondoAp=fondoURL}
+ const m=t.bmodo;st.display="block";
+ st.backgroundSize=m==="cubrir"?"cover":m==="ajustar"?"contain":"auto";
+ st.backgroundRepeat=m==="mosaico"?"repeat":"no-repeat";
+ st.backgroundPosition=`${t.bgx}% ${t.bgy}%`;st.transformOrigin=`${t.bgx}% ${t.bgy}%`;
+ st.transform=t.bzoom>100?`scale(${t.bzoom/100})`:"none";
+ st.filter=t.bblur||t.bbri!==100||t.bsat!==100?`blur(${t.bblur}px) brightness(${t.bbri}%) saturate(${t.bsat}%)`:"none";
+ st.setProperty("--velo",`rgba(0,0,0,${t.bvelo/100})`)}
+async function cargarFondo(){fondoURL=(await window.pywebview.api.fondo())||"";aplicarFondo()}
+async function entrar(){const e=await window.pywebview.api.bloqueo_estado();bloqueoActivo=e.activo;$("lock").hidden=!e.bloqueada;
+ if(e.bloqueada){data={metas:[],rutinas:[],todos:[],eventos:[]};fondoURL="";aplicarFondo();renderAll();$("lk").focus();return}
+ await cargar();await cargarFondo()}
+$("lkf").onsubmit=async e=>{e.preventDefault();const ok=await window.pywebview.api.desbloquear($("lk").value);$("lk").value="";$("lkm").textContent=ok?"":"Contraseña incorrecta";if(ok)entrar()};
+function pedir(tit,campos,nota,gen){return new Promise(res=>{const d=$("dlg");
+ d.innerHTML=`<form class="card" role="dialog" aria-label="${tit}"><h3>${tit}</h3>${nota?`<div class="sub">${nota}</div>`:""}${campos.map(([n,l])=>`<label class="pf"><span>${l}</span><input type="password" name="${n}" autocomplete="off" required></label>`).join("")}${gen?`<button class="btn g" type="button" data-g>🎲 Generar llave segura</button>`:""}<div class="row"><button class="btn g" type="button" data-x>Cancelar</button><button class="btn">Aceptar</button></div></form>`;
+ d.hidden=false;const f=d.firstChild;f.elements[0].focus();
+ f.onsubmit=e=>{e.preventDefault();const o=Object.fromEntries(new FormData(f));d.hidden=true;d.innerHTML="";res(o)};
+ f.querySelector("[data-x]").onclick=()=>{d.hidden=true;d.innerHTML="";res(null)};
+ const g=f.querySelector("[data-g]");if(g)g.onclick=async()=>{const k=await window.pywebview.api.generar_llave();f.querySelectorAll("input").forEach(i=>{i.type="text";i.value=k})}})}
+async function seguridad(op){const a=window.pywebview.api;let v,r;
+ if(op==="quitar"){v=await pedir("Quitar contraseña",[["c","Contraseña actual"]]);if(!v)return;r=await a.quitar_clave(v.c)}
+ else{v=await pedir(op==="poner"?"Contraseña al abrir":"Cambiar contraseña",(op==="poner"?[]:[["c","Actual"]]).concat([["n","Nueva (mín. 6)"],["n2","Repetir"]]));if(!v)return;
+  if(v.n!==v.n2){msg("Las contraseñas no coinciden");return}r=await a.poner_clave(v.c||"",v.n)}
+ msg({ok:"Listo",mala:"Contraseña incorrecta",corta:"Mínimo 6 caracteres",error:"No disponible"}[r.estado]||"");
+ bloqueoActivo=(await a.bloqueo_estado()).activo;persUI()}
+window.addEventListener("pywebviewready",async()=>{await cfgInit();await entrar();upd(true);programar();tickTablero()});
+</script></body></html>"""
+
+
+if __name__ == "__main__":
+    if ARGS_MEMORIA:
+        os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", ARGS_MEMORIA)
+    api = Api()
+    win = webview.create_window("Mi Organizador", html=HTML, js_api=api, width=1500, height=820, min_size=(360, 480),
+                                background_color=api.tema_actual().get("win", "#0d1033"))
+    webview.start(despues, (win, api))
