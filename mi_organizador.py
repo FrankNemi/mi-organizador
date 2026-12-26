@@ -17,8 +17,11 @@ import io
 import re
 import secrets
 import shutil
+import socket
+import ssl
 import time
 import zlib
+import urllib.error
 import urllib.request
 
 import webview
@@ -38,9 +41,10 @@ try:
 except Exception:
     AESGCM = None
 
-VERSION = "1.5.0"
-# Enlace HTTPS a un JSON: {"version": "1.3.0", "url": "https://.../MiOrganizador.exe"}
-UPDATE_URL = ""
+VERSION = "1.6.0"
+# Repositorio de GitHub ("usuario/nombre"). Lo rellena solo herramientas/compilar.py al publicar.
+REPO = ""
+UPDATE_URL = f"https://github.com/{REPO}/releases/latest/download/version.json" if REPO else ""
 TABLAS = ("metas", "rutinas", "todos", "eventos")
 PRIO = ("metas", "rutinas", "todos")
 REPS = ("No se repite", "Cada semana", "Cada mes", "Cada año")
@@ -451,7 +455,7 @@ class Api:
             return {}
 
     def config(self):
-        return {"tema": self.tema_actual(), "cerrar_bandeja": self.cerrar_bandeja, "bandeja": pystray is not None, "instalado": bool(getattr(sys, "frozen", False))}
+        return {"tema": self.tema_actual(), "cerrar_bandeja": self.cerrar_bandeja, "bandeja": pystray is not None, "instalado": bool(getattr(sys, "frozen", False)), "version": VERSION}
 
     def guardar_config(self, tema, cerrar):
         try:
@@ -635,39 +639,62 @@ class Api:
         return {"estado": "ok"}
 
     # ---- actualizador ----
+    def _tipo_error(self, e):
+        """Traduce un fallo de red a un tipo de error que la persona pueda entender."""
+        if isinstance(e, urllib.error.HTTPError):  # el servidor contestó, pero con error (404 = no existe)
+            return {"estado": "sin_publicacion" if e.code == 404 else "servidor", "version": VERSION}
+        razon = getattr(e, "reason", e)
+        if isinstance(razon, ssl.SSLError):  # SSL = la conexión segura (https)
+            return {"estado": "certificado", "version": VERSION}
+        try:  # ¿hay internet? Se intenta llegar a un servidor muy estable (1.1.1.1), sin enviar datos
+            socket.create_connection(("1.1.1.1", 443), timeout=3).close()
+        except OSError:
+            return {"estado": "sin_internet", "version": VERSION}
+        return {"estado": "lento" if isinstance(razon, TimeoutError) else "sin_github", "version": VERSION}
+
     def buscar_actualizacion(self):
-        if not UPDATE_URL.startswith("https://"):
+        if not UPDATE_URL:
             return {"estado": "sin_url", "version": VERSION}
         try:
             with urllib.request.urlopen(UPDATE_URL, timeout=8) as r:
-                self._info = json.load(r)
-            nueva = tuple(int(x) for x in str(self._info["version"]).split("."))
-            actual = tuple(int(x) for x in VERSION.split("."))
+                info = json.loads(r.read(100_000))
+            nueva = tuple(int(x) for x in str(info["version"]).split("."))
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError) as e:
+            return self._tipo_error(e)
         except Exception:
-            return {"estado": "error", "version": VERSION}
-        return {"estado": "nueva" if nueva > actual else "al_dia", "version": str(self._info["version"])}
+            return {"estado": "archivo", "version": VERSION}
+        self._info = info
+        actual = tuple(int(x) for x in VERSION.split("."))
+        if nueva > actual:
+            return {"estado": "nueva", "version": str(info["version"])}
+        return {"estado": "al_dia", "version": VERSION}
 
     def actualizar(self):
-        """Descarga el instalador, verifica su SHA-256 y lo ejecuta en silencio."""
+        """Descarga el instalador, comprueba su huella SHA-256 y lo ejecuta en silencio."""
         url = str(self._info.get("url", ""))
         esperado = str(self._info.get("sha256", "")).lower()
         if not getattr(sys, "frozen", False):
             return {"estado": "no_instalado"}
-        if not url.startswith("https://") or not re.fullmatch(r"[0-9a-f]{64}", esperado):
-            return {"estado": "error"}
+        # Solo se aceptan descargas de las publicaciones de tu propio repositorio
+        if not url.startswith(f"https://github.com/{REPO}/releases/download/") or not re.fullmatch(r"[0-9a-f]{64}", esperado):
+            return {"estado": "archivo"}
         try:
             nuevo = os.path.join(tempfile.mkdtemp(), "Instalar_MiOrganizador.exe")
-            urllib.request.urlretrieve(url, nuevo)
-            h = hashlib.sha256()
-            with open(nuevo, "rb") as f:
-                for b in iter(lambda: f.read(1 << 20), b""):
-                    h.update(b)
-            if not hmac.compare_digest(h.hexdigest(), esperado):
+            huella = hashlib.sha256()
+            with urllib.request.urlopen(url, timeout=30) as r, open(nuevo, "wb") as f:
+                for bloque in iter(lambda: r.read(1 << 20), b""):
+                    f.write(bloque)
+                    huella.update(bloque)
+            if not hmac.compare_digest(huella.hexdigest(), esperado):
                 os.remove(nuevo)
                 return {"estado": "hash"}
             subprocess.Popen([nuevo, "/SILENT", "/NORESTART", "/CLOSEAPPLICATIONS"])
             self.saliendo = True
             webview.windows[0].destroy()
+        except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError) as e:
+            return self._tipo_error(e)
+        except OSError:
+            return {"estado": "disco"}
         except Exception:
             return {"estado": "error"}
         return {"estado": "ok"}
@@ -767,6 +794,8 @@ label.sub,.sub label{display:block}
 .mi{border:0;background:none;color:var(--mut);font:inherit;text-align:left;padding:9px 10px;border-radius:10px;cursor:pointer}
 .mi.on{background:var(--acc);color:#fff}
 .fin{justify-content:flex-end;margin-top:14px}
+.giro{width:40px;height:40px;margin:22px auto 8px;border:4px solid rgba(255,255,255,.15);border-top-color:var(--acc);border-radius:50%;animation:giro 1s linear infinite}
+@keyframes giro{to{transform:rotate(360deg)}}
 </style></head><body>
 <div id="fondo"></div>
 <nav id="tabs" aria-label="Ficheros"></nav>
@@ -892,11 +921,28 @@ document.addEventListener("change",e=>{if(e.target.name==="freq"){const f=e.targ
 document.addEventListener("keydown",e=>{if(e.key==="Escape"){$("pers").hidden=true;K.forEach(k=>editing[k]=null);renderAll()}});
 
 const $=id=>document.getElementById(id);
-async function upd(silencioso){if(!silencioso){updTxt="Buscando…";persUI()}
- const r=await window.pywebview.api.buscar_actualizacion();
- const m={sin_url:"El actualizador aún no está configurado (se hará en el paso de GitHub)",error:"No se pudo comprobar",al_dia:"Estás al día",nueva:"Nueva versión "+r.version};
- updNueva=r.estado==="nueva";updTxt=m[r.estado]+(updNueva?"":" · v"+r.version);
- if(updNueva)msg(updTxt+": abre el menú ☰");if(!silencioso)persUI()}
+const MSG={ // un mensaje claro para cada tipo de problema
+ sin_url:"Esta copia no sabe dónde buscar. Instala la versión publicada en GitHub.",
+ sin_internet:"📡 No hay conexión a internet. Revisa tu Wi-Fi o cable.",
+ sin_github:"Hay internet, pero no se pudo llegar a GitHub.",
+ lento:"⏳ La conexión tardó demasiado. Inténtalo de nuevo.",
+ servidor:"GitHub respondió con un error. Inténtalo más tarde.",
+ sin_publicacion:"Todavía no hay ninguna versión publicada.",
+ certificado:"No se pudo crear una conexión segura. Revisa la fecha y hora de tu PC.",
+ archivo:"La información de la actualización está incompleta o dañada.",
+ hash:"⚠️ La descarga no pasó la verificación de seguridad y se canceló.",
+ disco:"No se pudo guardar la descarga. Revisa el espacio en disco.",
+ no_instalado:"Solo funciona en el programa instalado.",
+ error:"Algo falló al actualizar."};
+async function upd(silencioso){if(ocupado)return;
+ if(!silencioso){ocupado="Buscando actualización…";persUI()}
+ let r;try{r=await window.pywebview.api.buscar_actualizacion()}catch(e){r={estado:"error"}}
+ ocupado="";updNueva=r.estado==="nueva";
+ updTxt=r.estado==="al_dia"?"✅ Estás al día":updNueva?"🎉 Hay una versión nueva: "+r.version:(MSG[r.estado]||MSG.error);
+ if(updNueva)msg(updTxt+". Ábrela en ☰ → Actualizaciones");if(!$("pers").hidden)persUI()}
+async function instalarUpd(){if(ocupado)return;ocupado="Descargando e instalando… no cierres el programa";persUI();
+ let x;try{x=await window.pywebview.api.actualizar()}catch(e){x={estado:"error"}}
+ ocupado="";if(x&&x.estado!=="ok"){updTxt=MSG[x.estado]||MSG.error;persUI()}}
 async function respaldar(){const v=await pedir("Respaldo cifrado",[["k","Llave"],["k2","Repetir llave"]],"Elige una llave de al menos 8 caracteres o genera una y guárdala. Sin la llave NO se puede recuperar el respaldo.",true);
  if(!v)return;if(v.k!==v.k2){msg("Las llaves no coinciden");return}
  const r=await window.pywebview.api.respaldar(v.k);
@@ -952,7 +998,7 @@ const MODOS={cubrir:"Cubrir pantalla",ajustar:"Ajustar completa",mosaico:"Mosaic
 const CAMPOS=[["bg1","Fondo (arriba)","color"],["bg2","Fondo (abajo)","color"],["panel","Recuadros","color"],["pa","Transparencia de recuadros","range",30,100],["line","Borde de recuadros","color"],["txt","Texto","color"],["acc","Botones y acentos","color"],["nav","Barras de navegación","color"],["win","Barra y borde de la ventana","color"],["rad","Esquinas","range",4,36],["fs","Tamaño del texto","range",80,130],["decor","Luna y estrellas","check"]];
 const CFONDO=[["bmodo","Ajuste","select"],["bzoom","Zoom (%)","range",100,300],["bgx","Posición horizontal","range",0,100],["bgy","Posición vertical","range",0,100],["bvelo","Oscurecer (para leer mejor)","range",0,90],["bblur","Desenfoque","range",0,20],["bbri","Brillo","range",50,150],["bsat","Saturación (0 = blanco y negro)","range",0,200]];
 const BG0={bmodo:"cubrir",bzoom:100,bgx:50,bgy:50,bvelo:35,bblur:0,bbri:100,bsat:100},pickB=o=>Object.fromEntries(Object.keys(BG0).map(k=>[k,o[k]]));
-let tema={...TEMAS.noche,...BG0},cerrarBandeja=false,hayBandeja=false,fondoURL="",fondoAp="",bloqueoActivo=false,instalado=false;
+let tema={...TEMAS.noche,...BG0},cerrarBandeja=false,hayBandeja=false,fondoURL="",fondoAp="",bloqueoActivo=false,instalado=false,verActual="",ocupado="";
 const hexA=(h,a)=>{const n=parseInt(h.slice(1),16);return `rgba(${n>>16},${n>>8&255},${n&255},${a})`};
 function aplicar(t){const s=document.documentElement.style,v=(k,x)=>s.setProperty(k,x);
  v("--bg1",t.bg1);v("--bg2",t.bg2);v("--panel",hexA(t.panel,t.pa/100));v("--ps",t.panel);v("--line",t.line);v("--txt",t.txt);v("--acc",t.acc);v("--nav",t.nav);v("--rad",t.rad+"px");v("--fs",t.fs/100);
@@ -968,13 +1014,14 @@ function cuerpo(){ // contenido de la sección abierta del menú
  if(sec==="seguridad")return `<p class="sub">Contraseña para abrir el programa.</p><div class="row">${bloqueoActivo?btn('data-seg="cambiar"',"Cambiar contraseña")+btn('data-seg="quitar"',"Quitar"):btn('data-seg="poner"',"Poner contraseña")}</div>`;
  if(sec==="respaldo")return `<p class="sub">Guarda o recupera todos tus datos en un archivo cifrado (.moorg).</p><div class="row">${btn('data-acc="respaldar"',"Respaldar")}${btn('data-acc="restaurar"',"Restaurar")}</div>`;
  if(sec==="general")return `${hayBandeja?`<label class="pf"><span>Al cerrar con la X</span><select id="cb"><option value="0">Salir del programa</option><option value="1"${cerrarBandeja?" selected":""}>Seguir en la bandeja</option></select></label>`:""}<p class="sub">Minimizar deja el programa en la barra de tareas.</p>${instalado?`<div class="row">${btn('data-mant="desinstalar"',"Desinstalar Mi Organizador")}</div>`:""}`;
- return `<p class="sub">${updTxt||"Aún no se ha comprobado."}</p><div class="row">${updNueva?btn('data-acc="instalar"',"Actualizar ahora",""):btn('data-acc="buscar"',"Buscar actualizaciones")}</div>`}
+ if(ocupado)return `<div class="giro" role="status" aria-label="Espera"></div><p class="sub" style="text-align:center">${ocupado}</p>`;
+ return `<p class="sub">Versión instalada: ${verActual}</p><p>${updTxt||"Aún no se ha comprobado."}</p><div class="row">${updNueva?btn('data-acc="instalar"',"Actualizar ahora",""):btn('data-acc="buscar"',"Buscar actualizaciones")}</div>`}
 function persUI(){$("pers").innerHTML=`<div class="card menu" role="dialog" aria-label="Menú"><nav>${Object.entries(SECS).map(([k,n])=>`<button class="mi${k===sec?" on":""}" data-sec="${k}">${n}</button>`).join("")}</nav><section><h3>${SECS[sec]}</h3>${cuerpo()}<div class="row fin">${btn('id="pcl"',"Cerrar","")}</div></section></div>`}
 $("pers").addEventListener("input",e=>{const k=e.target.dataset.c;if(!k)return;const t=e.target.type;tema[k]=t==="checkbox"?e.target.checked:t==="range"?+e.target.value:e.target.value;aplicar(tema)});
 $("pers").addEventListener("change",e=>{if(e.target.id==="cb")cerrarBandeja=e.target.value==="1";guardarTema()});
 $("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.pywebview.api;
  if(d.sec){sec=d.sec;persUI()}
- else if(d.acc){if(d.acc==="respaldar")await respaldar();else if(d.acc==="restaurar")await restaurar();else if(d.acc==="buscar")await upd();else{const x=await a.actualizar();msg({no_instalado:"Solo funciona en el programa instalado",hash:"Verificación de seguridad fallida: se canceló",error:"Error al actualizar"}[x&&x.estado])}}
+ else if(d.acc){if(d.acc==="respaldar")await respaldar();else if(d.acc==="restaurar")await restaurar();else if(d.acc==="buscar")await upd();else await instalarUpd()}
  else if(d.pre){tema=d.pre==="reset"?{...TEMAS.noche,...BG0}:{...TEMAS[d.pre],...pickB(tema)};aplicar(tema);persUI();guardarTema()}
  else if(d.fb==="elegir"){const r=await a.elegir_fondo();if(r&&r.estado==="ok"){fondoURL=r.url;aplicar(tema);persUI()}else msg({grande:"La imagen es demasiado grande",error:"No se pudo leer la imagen"}[r&&r.estado]||"")}
  else if(d.fb==="quitar"){await a.quitar_fondo();fondoURL="";aplicar(tema);persUI()}
@@ -983,7 +1030,7 @@ $("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.p
  else if(d.seg)await seguridad(d.seg);
  else if(e.target.id==="pers"||e.target.id==="pcl")$("pers").hidden=true});
 $("menu").onclick=()=>{persUI();$("pers").hidden=false};
-async function cfgInit(){const c=await window.pywebview.api.config();bloqueoActivo=(await window.pywebview.api.bloqueo_estado()).activo;tema={...TEMAS.noche,...BG0,...c.tema};cerrarBandeja=c.cerrar_bandeja;hayBandeja=c.bandeja;instalado=c.instalado;aplicar(tema)}
+async function cfgInit(){const c=await window.pywebview.api.config();bloqueoActivo=(await window.pywebview.api.bloqueo_estado()).activo;tema={...TEMAS.noche,...BG0,...c.tema};cerrarBandeja=c.cerrar_bandeja;hayBandeja=c.bandeja;instalado=c.instalado;verActual=c.version;aplicar(tema)}
 let tAviso;
 const msg=t=>{if(!t)return;const a=$("aviso");a.textContent=t;a.classList.add("ver");clearTimeout(tAviso);tAviso=setTimeout(()=>a.classList.remove("ver"),4000)};
 window.addEventListener("unhandledrejection",()=>msg("Algo falló. Inténtalo de nuevo."));

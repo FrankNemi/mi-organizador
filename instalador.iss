@@ -1,8 +1,12 @@
 ﻿; Script de Inno Setup para Mi Organizador
+#ifndef Version
+  #define Version "1.6.0"
+#endif
+
 [Setup]
 AppId={{B7E4C2A1-5D3F-4A6B-9C1E-2F8A7D6E4B30}
 AppName=Mi Organizador
-AppVersion=1.5.0
+AppVersion={#Version}
 AppPublisher=Mi Organizador
 DefaultDirName={autopf}\Mi Organizador
 DefaultGroupName=Mi Organizador

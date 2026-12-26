@@ -1,0 +1,27 @@
+name: Publicar version
+# Se ejecuta solo cuando subes una etiqueta de version, por ejemplo v1.6.1
+on:
+  push:
+    tags: ["v*.*.*"]
+permissions:
+  contents: write   # permiso para crear la publicacion (Release)
+jobs:
+  instalador:
+    runs-on: windows-latest   # una PC con Windows que presta GitHub
+    steps:
+      - uses: actions/checkout@v7        # descarga tu codigo
+      - uses: actions/setup-python@v7    # instala Python
+        with:
+          python-version: "3.12"
+      - name: Instalar dependencias
+        run: pip install -r requirements.txt pyinstaller
+      - name: Instalar Inno Setup si falta
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+      - name: Crear programa e instalador
+        run: python herramientas/compilar.py
+      - name: Publicar
+        env:
+          GH_TOKEN: ${{ github.token }}   # llave temporal que GitHub crea sola
+        run: gh release create "${{ github.ref_name }}" Output/Instalar_MiOrganizador.exe Output/version.json --title "Mi Organizador ${{ github.ref_name }}" --generate-notes

@@ -1,0 +1,11 @@
+# Datos personales: NUNCA se suben
+*.db
+*.db.*
+*.moorg
+
+# Archivos que se generan al compilar
+build/
+dist/
+Output/
+*.spec
+__pycache__/
