@@ -16,6 +16,7 @@ import hmac
 import io
 import re
 import secrets
+import shutil
 import time
 import zlib
 import urllib.request
@@ -37,7 +38,7 @@ try:
 except Exception:
     AESGCM = None
 
-VERSION = "1.4.0"
+VERSION = "1.5.0"
 # Enlace HTTPS a un JSON: {"version": "1.3.0", "url": "https://.../MiOrganizador.exe"}
 UPDATE_URL = ""
 TABLAS = ("metas", "rutinas", "todos", "eventos")
@@ -154,6 +155,41 @@ def icono_bandeja():
     return im
 
 
+def instancia_unica():
+    """Permite una sola ventana. Si ya hay otra abierta, le pide mostrarse y devuelve None."""
+    if os.name != "nt":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateMutexW.restype = k.CreateEventW.restype = wintypes.HANDLE
+    k.SetEvent.argtypes = [wintypes.HANDLE]
+    k.CreateMutexW(None, False, "Local\\MiOrganizadorUnico")  # "mutex": candado con nombre de Windows
+    ya_abierto = ctypes.get_last_error() == 183  # 183 = ERROR_ALREADY_EXISTS (ya existe)
+    evento = k.CreateEventW(None, False, False, "Local\\MiOrganizadorMostrar")  # "evento": timbre entre programas
+    if ya_abierto:
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)  # permite que la otra ventana pase al frente
+        k.SetEvent(evento)
+        return None
+    return evento
+
+
+def mostrar_ventana(win):
+    win.show()
+    win.restore()
+    win.evaluate_js("pausar(false)")
+
+
+def escuchar(evento, win):
+    """Espera a que alguien intente abrir el programa otra vez y muestra esta ventana."""
+    import ctypes
+    from ctypes import wintypes
+    k = ctypes.WinDLL("kernel32")
+    k.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+    while k.WaitForSingleObject(evento, 0xFFFFFFFF) == 0:
+        mostrar_ventana(win)
+
+
 def iniciar_bandeja(win, api):
     estado = {"salir": False}
 
@@ -163,9 +199,7 @@ def iniciar_bandeja(win, api):
         win.evaluate_js("pausar(true)")
 
     def mostrar(*_):
-        win.show()
-        win.restore()
-        win.evaluate_js("pausar(false)")
+        mostrar_ventana(win)
 
     def salir(*_):
         estado["salir"] = True
@@ -174,19 +208,21 @@ def iniciar_bandeja(win, api):
 
     def cerrando():
         if api.cerrar_bandeja and not estado["salir"] and not api.saliendo:
-            ocultar()
+            # En otro hilo: llamar a la página desde este evento congelaría la ventana
+            threading.Thread(target=ocultar, daemon=True).start()
             return False
         icono.stop()
 
     icono = pystray.Icon("MiOrganizador", icono_bandeja(), "Mi Organizador",
                          pystray.Menu(pystray.MenuItem("Abrir", mostrar, default=True), pystray.MenuItem("Salir", salir)))
-    win.events.minimized += ocultar
     win.events.closing += cerrando
     threading.Thread(target=icono.run, daemon=True).start()
 
 
-def despues(win, api):
+def despues(win, api, evento):
     time.sleep(1)
+    if evento:
+        threading.Thread(target=escuchar, args=(evento, win), daemon=True).start()
     t = api.tema_actual()
     color_ventana(t.get("win", "#0d1033"), t.get("txt", "#eceaff"))
     if pystray:
@@ -197,7 +233,11 @@ class Api:
     def __init__(self):
         self._lock = threading.Lock()
         self._info = {}
-        self._db = sqlite3.connect(ruta_db(), check_same_thread=False)
+        ruta = ruta_db()
+        copia = f"{ruta}.antes-{VERSION}"  # copia automática antes de actualizar la base de datos
+        if os.path.exists(ruta) and not os.path.exists(copia):
+            shutil.copy2(ruta, copia)
+        self._db = sqlite3.connect(ruta, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.executescript("""
         CREATE TABLE IF NOT EXISTS metas(id INTEGER PRIMARY KEY AUTOINCREMENT, text TEXT, prog INTEGER DEFAULT 0, prio INTEGER DEFAULT 0);
@@ -209,7 +249,7 @@ class Api:
             lugar TEXT DEFAULT '', notas TEXT DEFAULT '', repite TEXT DEFAULT 'No se repite');
         CREATE TABLE IF NOT EXISTS config(k TEXT PRIMARY KEY, v TEXT);
         """)
-        for t, c, d in (("rutinas", "dias", "TEXT DEFAULT ''"), ("metas", "prio", "INTEGER DEFAULT 0"),
+        for t, c, d in (("rutinas", "dias", "TEXT DEFAULT ''"), ("rutinas", "prev", "TEXT"), ("metas", "prio", "INTEGER DEFAULT 0"),
                         ("rutinas", "prio", "INTEGER DEFAULT 0"), ("todos", "prio", "INTEGER DEFAULT 0")):
             if c not in self._cols(t):
                 self._db.execute(f"ALTER TABLE {t} ADD COLUMN {c} {d}")
@@ -261,8 +301,23 @@ class Api:
                 ini = dt.date.fromisoformat(r["start"])
             except (TypeError, ValueError):
                 ini = hoy
+            if hoy < ini:
+                return False
             ciclo = max(1, r["on_days"] + r["off_days"])
             return (hoy - ini).days % ciclo < r["on_days"]
+        return True
+
+    def _racha_viva(self, r, hoy):
+        """La racha sigue si no se saltó ningún día en que tocaba hacer la rutina."""
+        if not r["last"]:
+            return False
+        d = dt.date.fromisoformat(r["last"]) + dt.timedelta(1)
+        if (hoy - d).days > 60:
+            return False
+        while d < hoy:
+            if self._activa(r, d):
+                return False
+            d += dt.timedelta(1)
         return True
 
     # ---- API expuesta a la interfaz ----
@@ -276,6 +331,8 @@ class Api:
             for r in rutinas:
                 r["activa"] = self._activa(r, hoy)
                 r["hecha"] = r["last"] == hoy.isoformat()
+                if not self._racha_viva(r, hoy):
+                    r["streak"] = 0
             todos = q("todos")
             for t in todos:
                 t["done"] = bool(t["done"])
@@ -360,11 +417,12 @@ class Api:
             if k == "todos":
                 self._db.execute("UPDATE todos SET done = 1 - done WHERE id=?", (i,))
             elif k == "rutinas":
-                r = self._db.execute("SELECT last, streak FROM rutinas WHERE id=?", (i,)).fetchone()
+                r = dict(self._db.execute("SELECT * FROM rutinas WHERE id=?", (i,)).fetchone())
                 if r["last"] == hoy:
-                    self._db.execute("UPDATE rutinas SET last=NULL, streak=? WHERE id=?", (max(0, r["streak"] - 1), i))
+                    self._db.execute("UPDATE rutinas SET last=prev, streak=? WHERE id=?", (max(0, r["streak"] - 1), i))
                 else:
-                    self._db.execute("UPDATE rutinas SET last=?, streak=? WHERE id=?", (hoy, r["streak"] + 1, i))
+                    racha = r["streak"] + 1 if self._racha_viva(r, dt.date.today()) else 1
+                    self._db.execute("UPDATE rutinas SET prev=last, last=?, streak=? WHERE id=?", (hoy, racha, i))
             self._db.commit()
         return True
 
@@ -648,8 +706,9 @@ main{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding
 .chk{appearance:none;width:24px;height:24px;border:2px solid var(--line);border-radius:7px;cursor:pointer;flex:none;display:grid;place-content:center}
 .chk:checked{background:var(--ok);border-color:var(--ok)}.chk:checked::after{content:"✓";color:#0b2a17;font-weight:800}
 .chk:disabled{opacity:.4;cursor:default}
-.acts{display:flex;justify-content:flex-end;gap:2px;margin-top:2px;opacity:.5}
+.acts{display:flex;justify-content:flex-end;gap:2px;margin-top:2px;opacity:0;transition:opacity .2s}
 .item:hover .acts,.item:focus-within .acts{opacity:1}
+@media(hover:none){.acts{opacity:.6}}
 .ib{background:none;border:0;color:var(--mut);cursor:pointer;font-size:.9rem;padding:4px 7px;border-radius:8px;min-width:28px}
 .cal{flex:none;width:44px;text-align:center;border-radius:10px;background:rgba(76,182,255,.18);padding:4px 0;line-height:1.1}
 .cal b{display:block;font-size:1.15rem}.cal span{font-size:.7rem;text-transform:uppercase;color:var(--blue)}
@@ -664,8 +723,6 @@ label.sub,.sub label{display:block}
 .dchip{position:relative;flex:1}.dchip input{position:absolute;opacity:0;inset:0;cursor:pointer}.dchip span{display:block;text-align:center;padding:8px 0;border:1px solid var(--line);border-radius:10px}.dchip input:checked+span{background:var(--acc);color:#fff}.dchip input:focus-visible+span{outline:2px solid var(--blue)}.err{color:var(--danger)!important}
 .empty{color:var(--mut);text-align:center;padding:30px 10px}
 .foot{padding:0 16px 12px;text-align:right}
-#upd{position:fixed;right:12px;bottom:8px;display:flex;align-items:center;gap:8px;font-size:.8rem;color:var(--mut);background:var(--nav);padding:6px 10px;border-radius:14px}
-#upd .btn{padding:5px 10px;font-size:.78rem}
 :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 #tabs,#tablero{display:none}
 .tab{flex:1;border:0;background:none;color:var(--mut);font:inherit;font-weight:600;font-size:.78rem;padding:9px 2px;border-radius:12px 12px 0 0;cursor:pointer;position:relative}
@@ -698,8 +755,18 @@ label.sub,.sub label{display:block}
  #tablero{display:block;margin:8px 10px 0}
  .panel:not(.act){display:none}
  .panel{height:calc(100vh - 262px);min-height:260px}
- #upd{left:8px;right:8px;justify-content:flex-end;flex-wrap:wrap}
+ #pers .card.menu{flex-direction:column}.menu nav{flex-direction:row;flex-wrap:wrap;min-width:0}
 }
+#menu{position:fixed;right:14px;bottom:12px;width:44px;height:44px;border-radius:50%;border:1px solid var(--line);background:var(--nav);color:var(--txt);font-size:1.3rem;cursor:pointer;opacity:.35;transition:opacity .2s}
+#menu:hover,#menu:focus-visible{opacity:1}
+#aviso{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:50;background:var(--nav);border:1px solid var(--line);border-radius:12px;padding:8px 14px;font-size:.85rem;opacity:0;pointer-events:none;transition:opacity .3s}
+#aviso.ver{opacity:1}
+#pers .card.menu{display:flex;gap:16px;width:min(660px,94vw);height:min(540px,88vh);overflow:hidden;padding:14px}
+.menu nav{display:flex;flex-direction:column;gap:4px;min-width:175px}
+.menu section{flex:1;overflow:auto;padding-right:6px}
+.mi{border:0;background:none;color:var(--mut);font:inherit;text-align:left;padding:9px 10px;border-radius:10px;cursor:pointer}
+.mi.on{background:var(--acc);color:#fff}
+.fin{justify-content:flex-end;margin-top:14px}
 </style></head><body>
 <div id="fondo"></div>
 <nav id="tabs" aria-label="Ficheros"></nav>
@@ -710,7 +777,8 @@ label.sub,.sub label{display:block}
 <section class="panel" id="todos"></section>
 <section class="panel" id="eventos"></section>
 </main>
-<div id="upd"><span id="ver"></span><button class="btn g" id="bpers" title="Personalizar" aria-label="Personalizar">🎨</button><button class="btn g" id="bres">Respaldar</button><button class="btn g" id="brest">Restaurar</button><button class="btn g" id="bupd">Buscar actualizaciones</button></div>
+<button id="menu" title="Menú" aria-label="Abrir menú">☰</button>
+<div id="aviso" role="status"></div>
 <div id="pers" hidden></div>
 <div id="dlg" hidden></div>
 <div id="lock" hidden><form id="lkf" class="card"><h3>🔒 Mi Organizador</h3><input id="lk" type="password" autocomplete="off" placeholder="Contraseña" aria-label="Contraseña"><button class="btn">Entrar</button><div id="lkm" class="sub"></div></form></div>
@@ -774,7 +842,7 @@ function itemHTML(k,it){
  if(k==="rutinas")return `<li class="item${bs}${it.hecha?" done":""}${it.activa?"":" off"}" ${at}><div class="top"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${it.hecha?"checked":""} ${it.activa?"":"disabled"} aria-label="Hecha">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${esc(freqTxt(it))}${it.activa?"":" · descansa"}${it.streak?" · racha "+it.streak:""}</div></div></div>${acts(it)}</li>`;
  if(k==="todos")return `<li class="item${bs}${it.done?" done":""}" ${at}><div class="top"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${it.done?"checked":""} aria-label="Completada">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div></div></div>${acts(it)}</li>`;
  const[c,cl]=cuenta(it),[y,m,d]=it.prox.split("-");
- return `<li class="item${it.pasado?" off":""}" data-id="${it.id}"><div class="top"><div class="cal"><b>${+d}</b><span>${MES[m-1]}</span></div><div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${[it.hora,it.lugar?"📍 "+esc(it.lugar):"",it.repite!==REP[0]?"↻ "+it.repite:""].filter(Boolean).join(" · ")}</div>${it.notas?`<div class="sub">${esc(it.notas)}</div>`:""}<span class="cd ${cl}">${c}</span></div></div>${acts(it,false)}</li>`}
+ return `<li class="item${it.pasado?" off":""}" data-id="${it.id}"><div class="top"><div class="cal"><b>${+d}</b><span>${MES[m-1]}</span></div><div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${[esc(it.hora),it.lugar?"📍 "+esc(it.lugar):"",it.repite!==REP[0]?"↻ "+esc(it.repite):""].filter(Boolean).join(" · ")}</div>${it.notas?`<div class="sub">${esc(it.notas)}</div>`:""}<span class="cd ${cl}">${c}</span></div></div>${acts(it,false)}</li>`}
 
 function render(k){
  const el=document.getElementById(k),c=cfg[k],l=lista(k),old={};
@@ -786,11 +854,17 @@ function render(k){
  h+="</ul>";
  if(k==="todos"&&l.some(t=>t.done))h+=`<div class="foot"><button class="btn g" data-act="clear">Borrar completadas</button></div>`;
  if(k==="eventos"&&l.some(t=>t.pasado))h+=`<div class="foot"><button class="btn g" data-act="clearev">Borrar pasados</button></div>`;
+ const fa=editing[k]!=null&&el.querySelector("form");let g=null;
+ if(fa)g={id:fa.dataset.id,v:[...fa.elements].map(x=>x.type==="checkbox"?x.checked:x.value),foco:[...fa.elements].indexOf(document.activeElement)};
  el.innerHTML=h;
  const ul=el.querySelector(".list");ul.scrollTop=sc;
  ul.querySelectorAll("li[data-id]").forEach(li=>{const o=old[li.dataset.id];if(o==null||!li.animate)return;
   const dy=o-li.getBoundingClientRect().top;if(Math.abs(dy)>1)li.animate([{transform:`translateY(${dy}px)`},{transform:"none"}],{duration:700,easing:"cubic-bezier(.2,.8,.2,1)"})});
- const f=el.querySelector("input[type=text]");if(f&&editing[k])f.focus()}
+ const fn=editing[k]!=null&&el.querySelector("form");
+ if(fn&&g&&fn.dataset.id===g.id){ // devolver lo escrito al formulario
+  [...fn.elements].forEach((x,i)=>{if(x.type==="checkbox")x.checked=g.v[i];else if(x.tagName!=="BUTTON")x.value=g.v[i];if(x.name==="freq"||x.name==="prog")x.dispatchEvent(new Event(x.name==="freq"?"change":"input",{bubbles:true}))});
+  if(g.foco>=0)fn.elements[g.foco].focus()}
+ else if(fn)fn.elements[0].focus()}
 const renderAll=()=>{K.forEach(render);tabsUI();tablero()};
 
 document.addEventListener("click",async e=>{
@@ -807,28 +881,27 @@ document.addEventListener("click",async e=>{
  else if(a==="up"||a==="down"){const it=data[k].find(x=>x.id===id),P=esPend[k],g=data[k].filter(x=>P(x)===P(it)),j=g.indexOf(it)+(a==="up"?-1:1);if(g[j])await call("colocar",k,id,g[j].prio)}
  else if(a==="clear")await call("limpiar");
  else if(a==="clearev")await call("limpiar_eventos")});
-document.addEventListener("submit",async e=>{e.preventDefault();
+let enviando=false; // evita guardar dos veces con doble clic
+document.addEventListener("submit",async e=>{e.preventDefault();if(e.target.id==="lkf"||!e.target.dataset.k||enviando)return;
  const f=e.target,k=f.dataset.k,fd=new FormData(f),o=Object.fromEntries(fd);o.dias=fd.getAll("dias").join(",");
  if(o.freq==="Días específicos"&&!o.dias){f.querySelector(".err").hidden=false;return}
  if(f.dataset.id)o.id=+f.dataset.id;
- editing[k]=null;await call("guardar",k,o)});
+ editing[k]=null;enviando=true;try{await call("guardar",k,o)}finally{enviando=false}});
 document.addEventListener("input",e=>{if(e.target.name==="prog")e.target.parentElement.querySelector(".pv").textContent=e.target.value});
 document.addEventListener("change",e=>{if(e.target.name==="freq"){const f=e.target.closest("form"),v=e.target.value;f.querySelector(".inter").style.display=v==="Intercalado"?"block":"none";f.querySelector(".dsem").style.display=v==="Días específicos"?"block":"none"}});
 document.addEventListener("keydown",e=>{if(e.key==="Escape"){$("pers").hidden=true;K.forEach(k=>editing[k]=null);renderAll()}});
 
 const $=id=>document.getElementById(id);
-async function upd(silent){const b=$("bupd"),s=$("ver");b.disabled=true;s.textContent="Buscando…";
- const r=await window.pywebview.api.buscar_actualizacion();b.disabled=false;
- if(silent===true&&r.estado!=="nueva"){s.textContent="v"+r.version;return}
- const m={sin_url:"Actualizador sin configurar (v"+r.version+")",error:"No se pudo comprobar",al_dia:"Estás al día (v"+r.version+")",nueva:"Nueva versión "+r.version};
- s.textContent=m[r.estado];
- if(r.estado==="nueva"){b.textContent="Actualizar ahora";b.onclick=async()=>{b.disabled=true;s.textContent="Descargando…";const x=await window.pywebview.api.actualizar();if(x.estado==="no_instalado")s.textContent="Solo funciona en el programa instalado";else if(x.estado==="hash")s.textContent="Verificación de seguridad fallida: se canceló";else if(x.estado==="error")s.textContent="Error al actualizar";b.disabled=false}}}
-$("bupd").onclick=()=>upd();
-$("bres").onclick=async()=>{const v=await pedir("Respaldo cifrado",[["k","Llave"],["k2","Repetir llave"]],"Elige una llave de al menos 8 caracteres o genera una y guárdala. Sin la llave NO se puede recuperar el respaldo.",true);
+async function upd(silencioso){if(!silencioso){updTxt="Buscando…";persUI()}
+ const r=await window.pywebview.api.buscar_actualizacion();
+ const m={sin_url:"El actualizador aún no está configurado (se hará en el paso de GitHub)",error:"No se pudo comprobar",al_dia:"Estás al día",nueva:"Nueva versión "+r.version};
+ updNueva=r.estado==="nueva";updTxt=m[r.estado]+(updNueva?"":" · v"+r.version);
+ if(updNueva)msg(updTxt+": abre el menú ☰");if(!silencioso)persUI()}
+async function respaldar(){const v=await pedir("Respaldo cifrado",[["k","Llave"],["k2","Repetir llave"]],"Elige una llave de al menos 8 caracteres o genera una y guárdala. Sin la llave NO se puede recuperar el respaldo.",true);
  if(!v)return;if(v.k!==v.k2){msg("Las llaves no coinciden");return}
  const r=await window.pywebview.api.respaldar(v.k);
  msg({ok:"Respaldo cifrado guardado",corta:"La llave debe tener al menos 8 caracteres",sin_cripto:"Falta el módulo de cifrado",error:"No se pudo guardar"}[r&&r.estado]||"")};
-$("brest").onclick=async()=>{const v=await pedir("Restaurar respaldo",[["k","Llave del respaldo"]],"Esto reemplazará tus datos actuales.");
+async function restaurar(){const v=await pedir("Restaurar respaldo",[["k","Llave del respaldo"]],"Esto reemplazará tus datos actuales.");
  if(!v)return;const r=await window.pywebview.api.restaurar(v.k);
  msg({ok:"Datos restaurados",clave:"Llave incorrecta o archivo dañado",sin_cripto:"Falta el módulo de cifrado",error:"No se pudo restaurar"}[r&&r.estado]||"");
  if(r&&r.estado==="ok"){await cfgInit();await cargar();await cargarFondo()}};
@@ -886,26 +959,36 @@ function aplicar(t){const s=document.documentElement.style,v=(k,x)=>s.setPropert
  if(t.decor)s.removeProperty("--stars");else v("--stars","none");aplicarFondo()}
 async function guardarTema(){const a=window.pywebview.api;await a.guardar_config(JSON.stringify(tema),cerrarBandeja);a.ventana_color(tema.win,tema.txt)}
 const campoHTML=([k,l,t,a,b])=>`<label class="pf"><span>${l}</span>${t==="check"?`<input type="checkbox" data-c="${k}" ${tema[k]?"checked":""}>`:t==="select"?`<select data-c="${k}">${Object.entries(MODOS).map(([v,n])=>`<option value="${v}"${tema[k]===v?" selected":""}>${n}</option>`).join("")}</select>`:`<input type="${t}" data-c="${k}" value="${tema[k]}" ${t==="range"?`min="${a}" max="${b}"`:""}>`}</label>`;
-function persUI(){$("pers").innerHTML=`<div class="card" role="dialog" aria-label="Personalizar"><h3>🎨 Personalizar</h3><div class="row">${Object.keys(TEMAS).map(n=>`<button class="btn g" data-pre="${n}">${n[0].toUpperCase()+n.slice(1)}</button>`).join("")}</div>
- ${CAMPOS.map(campoHTML).join("")}
- <h4>Imagen de fondo</h4><div class="row"><button class="btn g" data-fb="elegir">Elegir imagen…</button>${fondoURL?`<button class="btn g" data-fb="quitar">Quitar</button>`:""}</div>${fondoURL?CFONDO.map(campoHTML).join(""):""}
- <h4>Seguridad</h4><div class="row">${bloqueoActivo?`<button class="btn g" data-seg="cambiar">Cambiar contraseña</button><button class="btn g" data-seg="quitar">Quitar</button>`:`<button class="btn g" data-seg="poner">Poner contraseña al abrir</button>`}</div>
- ${hayBandeja?`<label class="pf"><span>Al cerrar la ventana</span><select id="cb"><option value="0">Salir</option><option value="1"${cerrarBandeja?" selected":""}>Enviar a la bandeja</option></select></label>`:""}
- ${instalado?`<h4>Mantenimiento</h4><div class="row"><button class="btn g" data-mant="desinstalar">Desinstalar Mi Organizador</button></div>`:""}
- <div class="row"><button class="btn g" data-pre="reset">Restablecer</button><button class="btn" id="pcl">Listo</button></div></div>`}
+const SECS={apariencia:"🎨 Apariencia",fondo:"🖼️ Fondo",seguridad:"🔒 Seguridad",respaldo:"💾 Respaldo",general:"⚙️ General",actualizaciones:"🔄 Actualizaciones"};
+let sec="apariencia",updTxt="",updNueva=false;
+const btn=(a,t,c="g")=>`<button class="btn ${c}" ${a}>${t}</button>`;
+function cuerpo(){ // contenido de la sección abierta del menú
+ if(sec==="apariencia")return `<div class="row">${Object.keys(TEMAS).map(n=>btn(`data-pre="${n}"`,{noche:"Noche",bosque:"Bosque",atardecer:"Atardecer",oceano:"Océano",carbon:"Carbón"}[n])).join("")}</div>${CAMPOS.map(campoHTML).join("")}<div class="row">${btn('data-pre="reset"',"Restablecer")}</div>`;
+ if(sec==="fondo")return `<div class="row">${btn('data-fb="elegir"',"Elegir imagen…")}${fondoURL?btn('data-fb="quitar"',"Quitar"):""}</div>${fondoURL?CFONDO.map(campoHTML).join(""):""}`;
+ if(sec==="seguridad")return `<p class="sub">Contraseña para abrir el programa.</p><div class="row">${bloqueoActivo?btn('data-seg="cambiar"',"Cambiar contraseña")+btn('data-seg="quitar"',"Quitar"):btn('data-seg="poner"',"Poner contraseña")}</div>`;
+ if(sec==="respaldo")return `<p class="sub">Guarda o recupera todos tus datos en un archivo cifrado (.moorg).</p><div class="row">${btn('data-acc="respaldar"',"Respaldar")}${btn('data-acc="restaurar"',"Restaurar")}</div>`;
+ if(sec==="general")return `${hayBandeja?`<label class="pf"><span>Al cerrar con la X</span><select id="cb"><option value="0">Salir del programa</option><option value="1"${cerrarBandeja?" selected":""}>Seguir en la bandeja</option></select></label>`:""}<p class="sub">Minimizar deja el programa en la barra de tareas.</p>${instalado?`<div class="row">${btn('data-mant="desinstalar"',"Desinstalar Mi Organizador")}</div>`:""}`;
+ return `<p class="sub">${updTxt||"Aún no se ha comprobado."}</p><div class="row">${updNueva?btn('data-acc="instalar"',"Actualizar ahora",""):btn('data-acc="buscar"',"Buscar actualizaciones")}</div>`}
+function persUI(){$("pers").innerHTML=`<div class="card menu" role="dialog" aria-label="Menú"><nav>${Object.entries(SECS).map(([k,n])=>`<button class="mi${k===sec?" on":""}" data-sec="${k}">${n}</button>`).join("")}</nav><section><h3>${SECS[sec]}</h3>${cuerpo()}<div class="row fin">${btn('id="pcl"',"Cerrar","")}</div></section></div>`}
 $("pers").addEventListener("input",e=>{const k=e.target.dataset.c;if(!k)return;const t=e.target.type;tema[k]=t==="checkbox"?e.target.checked:t==="range"?+e.target.value:e.target.value;aplicar(tema)});
 $("pers").addEventListener("change",e=>{if(e.target.id==="cb")cerrarBandeja=e.target.value==="1";guardarTema()});
 $("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.pywebview.api;
- if(d.pre){tema=d.pre==="reset"?{...TEMAS.noche,...BG0}:{...TEMAS[d.pre],...pickB(tema)};aplicar(tema);persUI();guardarTema()}
+ if(d.sec){sec=d.sec;persUI()}
+ else if(d.acc){if(d.acc==="respaldar")await respaldar();else if(d.acc==="restaurar")await restaurar();else if(d.acc==="buscar")await upd();else{const x=await a.actualizar();msg({no_instalado:"Solo funciona en el programa instalado",hash:"Verificación de seguridad fallida: se canceló",error:"Error al actualizar"}[x&&x.estado])}}
+ else if(d.pre){tema=d.pre==="reset"?{...TEMAS.noche,...BG0}:{...TEMAS[d.pre],...pickB(tema)};aplicar(tema);persUI();guardarTema()}
  else if(d.fb==="elegir"){const r=await a.elegir_fondo();if(r&&r.estado==="ok"){fondoURL=r.url;aplicar(tema);persUI()}else msg({grande:"La imagen es demasiado grande",error:"No se pudo leer la imagen"}[r&&r.estado]||"")}
  else if(d.fb==="quitar"){await a.quitar_fondo();fondoURL="";aplicar(tema);persUI()}
  else if(d.mant){const b=e.target;if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent="¿Seguro? Pulsa otra vez";setTimeout(()=>{b.dataset.sure="0";b.textContent="Desinstalar Mi Organizador"},3000);return}
   const r=await a.desinstalar();msg({no_instalado:"Solo disponible en el programa instalado",sin_desinstalador:"No se encontró el desinstalador"}[r&&r.estado]||"")}
  else if(d.seg)await seguridad(d.seg);
  else if(e.target.id==="pers"||e.target.id==="pcl")$("pers").hidden=true});
-$("bpers").onclick=()=>{persUI();$("pers").hidden=false};
+$("menu").onclick=()=>{persUI();$("pers").hidden=false};
 async function cfgInit(){const c=await window.pywebview.api.config();bloqueoActivo=(await window.pywebview.api.bloqueo_estado()).activo;tema={...TEMAS.noche,...BG0,...c.tema};cerrarBandeja=c.cerrar_bandeja;hayBandeja=c.bandeja;instalado=c.instalado;aplicar(tema)}
-const msg=t=>{$("ver").textContent=t};
+let tAviso;
+const msg=t=>{if(!t)return;const a=$("aviso");a.textContent=t;a.classList.add("ver");clearTimeout(tAviso);tAviso=setTimeout(()=>a.classList.remove("ver"),4000)};
+window.addEventListener("unhandledrejection",()=>msg("Algo falló. Inténtalo de nuevo."));
+let diaCargado=iso(); // si cambia el día con el programa abierto, se recargan las rutinas
+setInterval(()=>{if(iso()!==diaCargado&&!pausa){diaCargado=iso();cargar()}},60000);
 function aplicarFondo(){const f=$("fondo"),t=tema,st=f.style;
  if(!fondoURL){st.display="none";if(fondoAp){st.backgroundImage="none";fondoAp=""}return}
  if(fondoAp!==fondoURL){st.backgroundImage=`url("${fondoURL}")`;fondoAp=fondoURL}
@@ -918,7 +1001,7 @@ function aplicarFondo(){const f=$("fondo"),t=tema,st=f.style;
  st.setProperty("--velo",`rgba(0,0,0,${t.bvelo/100})`)}
 async function cargarFondo(){fondoURL=(await window.pywebview.api.fondo())||"";aplicarFondo()}
 async function entrar(){const e=await window.pywebview.api.bloqueo_estado();bloqueoActivo=e.activo;$("lock").hidden=!e.bloqueada;
- if(e.bloqueada){data={metas:[],rutinas:[],todos:[],eventos:[]};fondoURL="";aplicarFondo();renderAll();$("lk").focus();return}
+ if(e.bloqueada){$("pers").hidden=true;$("dlg").hidden=true;K.forEach(k=>editing[k]=null);data={metas:[],rutinas:[],todos:[],eventos:[]};fondoURL="";aplicarFondo();renderAll();$("lk").focus();return}
  await cargar();await cargarFondo()}
 $("lkf").onsubmit=async e=>{e.preventDefault();const ok=await window.pywebview.api.desbloquear($("lk").value);$("lk").value="";$("lkm").textContent=ok?"":"Contraseña incorrecta";if(ok)entrar()};
 function pedir(tit,campos,nota,gen){return new Promise(res=>{const d=$("dlg");
@@ -940,7 +1023,10 @@ window.addEventListener("pywebviewready",async()=>{await cfgInit();await entrar(
 if __name__ == "__main__":
     if ARGS_MEMORIA:
         os.environ.setdefault("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", ARGS_MEMORIA)
+    evento = instancia_unica()
+    if evento is None:
+        sys.exit(0)
     api = Api()
     win = webview.create_window("Mi Organizador", html=HTML, js_api=api, width=1500, height=820, min_size=(360, 480),
                                 background_color=api.tema_actual().get("win", "#0d1033"))
-    webview.start(despues, (win, api))
+    webview.start(despues, (win, api, evento))
