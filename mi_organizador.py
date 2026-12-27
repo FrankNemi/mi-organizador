@@ -40,7 +40,7 @@ import importlib.util
 # Solo se comprueba que exista; se carga hasta que se usa, para abrir más rápido
 CRIPTO = importlib.util.find_spec("cryptography") is not None
 
-VERSION = "1.0.0-beta.2"
+VERSION = "1.0.0-beta.3"
 # Repositorio de GitHub ("usuario/nombre"). Lo rellena solo herramientas/compilar.py al publicar.
 REPO = ""
 UPDATE_URL = f"https://github.com/{REPO}/releases/latest/download/version.json" if REPO else ""
@@ -736,7 +736,7 @@ main{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding
 .top{display:flex;align-items:center;gap:9px}
 .body{flex:1;min-width:0}.t{overflow-wrap:anywhere}
 .item.done .t{text-decoration:line-through;color:var(--mut)}
-.sub{font-size:.8rem;color:var(--mut);margin-top:2px}
+.sub{font-size:.8rem;color:var(--mut);margin-top:2px;overflow-wrap:anywhere}
 .rk{flex:none;min-width:30px;text-align:center;font-size:.75rem;font-weight:700;padding:3px 6px;border-radius:9px;background:color-mix(in srgb,var(--acc) 35%,transparent);color:var(--txt)}
 .pg{display:flex;align-items:center;gap:6px;margin-top:6px}.pg b{font-size:.8rem;min-width:38px;text-align:right}
 .bar{flex:1;height:8px;background:rgba(255,255,255,.14);border-radius:9px;overflow:hidden}
@@ -769,7 +769,8 @@ label.sub,.sub label{display:block}
 #tablero{perspective:600px;background:#05060f;border:2px solid var(--line);border-radius:12px;padding:6px 8px;font-family:Consolas,"Courier New",monospace;font-size:.78rem;color:#ffd54a;min-height:122px}
 .fr{display:flex;gap:10px;height:26px;align-items:center;border-bottom:1px solid rgba(255,255,255,.08);overflow:hidden;white-space:nowrap}
 .fr b{flex:none;min-width:104px}.fr b.ok{color:var(--ok)}.fr b.go{color:#ff7a59}.fr b.mut{color:#7d7aa8}
-.fr span{overflow:hidden;text-overflow:ellipsis;text-transform:uppercase}
+.fr span{flex:1;min-width:0;overflow:hidden;text-transform:uppercase}
+.fr i{display:inline-block;font-style:normal}
 .item.bst::before{content:attr(data-m);display:block;font-size:.78rem;color:var(--gold);margin-bottom:4px;opacity:min(1,calc(var(--b)*2))}
 .row{flex-wrap:wrap}
 #pers{position:fixed;inset:0;z-index:20;background:rgba(0,0,0,.55);display:grid;place-items:center}
@@ -801,14 +802,16 @@ label.sub,.sub label{display:block}
 #aviso.ver{opacity:1}
 #pers .card.menu{display:flex;gap:16px;width:min(660px,94vw);height:min(540px,88vh);overflow:hidden;padding:14px}
 .menu nav{display:flex;flex-direction:column;gap:4px;min-width:175px}
-.menu section{flex:1;overflow:auto;padding-right:6px}
+.menu section{flex:1;min-height:0;display:flex;flex-direction:column}
+.menu .cont{flex:1;overflow:auto;padding-right:6px}
 .mi{border:0;background:none;color:var(--mut);font:inherit;text-align:left;padding:9px 10px;border-radius:10px;cursor:pointer}
 .mi.on{background:var(--acc);color:#fff}
-.fin{justify-content:flex-end;margin-top:14px}
+.menu .fin{display:flex;justify-content:flex-end;padding-top:10px}
 .giro{width:40px;height:40px;margin:22px auto 8px;border:4px solid rgba(255,255,255,.15);border-top-color:var(--acc);border-radius:50%;animation:giro 1s linear infinite}
 @keyframes giro{to{transform:rotate(360deg)}}
 /* content-visibility: el navegador no dibuja los elementos que están fuera de la vista */
 .list.larga .item:not(.bst){content-visibility:auto;contain-intrinsic-size:auto 95px}
+@media(max-width:700px){.menu nav{flex-direction:row;flex-wrap:wrap;min-width:0}.menu .mi{padding:6px 8px;font-size:.85rem}}
 </style></head><body>
 <div id="fondo"></div>
 <nav id="tabs" aria-label="Ficheros"></nav>
@@ -933,12 +936,16 @@ document.addEventListener("click",async e=>{
 let enviando=false; // evita guardar dos veces con doble clic
 document.addEventListener("submit",async e=>{e.preventDefault();if(e.target.id==="lkf"||!e.target.dataset.k||enviando)return;
  const f=e.target,k=f.dataset.k,fd=new FormData(f),o=Object.fromEntries(fd);o.dias=fd.getAll("dias").join(",");
+ if(!o.text.trim()){msg("Escribe algo antes de guardar");return}
  if(o.freq==="Días específicos"&&!o.dias){f.querySelector(".err").hidden=false;return}
  if(f.dataset.id)o.id=+f.dataset.id;
  editing[k]=null;delete firma[k];enviando=true;try{await call("guardar",k,o)}finally{enviando=false}});
 document.addEventListener("input",e=>{if(e.target.name==="prog")e.target.parentElement.querySelector(".pv").textContent=e.target.value});
 document.addEventListener("change",e=>{if(e.target.name==="freq"){const f=e.target.closest("form"),v=e.target.value;f.querySelector(".inter").style.display=v==="Intercalado"?"block":"none";f.querySelector(".dsem").style.display=v==="Días específicos"?"block":"none"}});
-document.addEventListener("keydown",e=>{if(e.key==="Escape"){$("pers").hidden=true;K.forEach(k=>editing[k]=null);renderAll()}});
+document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;
+ if(!$("dlg").hidden){$("dlg").querySelector("[data-x]").click();return} // primero el diálogo
+ if(!$("pers").hidden){$("pers").hidden=true;return} // luego el menú
+ K.forEach(k=>editing[k]=null);renderAll()});
 
 const $=id=>document.getElementById(id);
 const MSG={ // un mensaje claro para cada tipo de problema
@@ -996,16 +1003,25 @@ function tabsUI(){
 $("tabs").onclick=e=>{const b=e.target.closest("[data-tab]");if(b){tab=b.dataset.tab;bi=0;tabsUI();tablero(true)}};
 matchMedia("(max-width:700px)").addEventListener("change",()=>tablero(true));
 function estado(k,it){
- if(k==="metas")return it.prog>=100?["ATERRIZÓ","ok"]:["EN VUELO "+it.prog+"%",""];
- if(k==="rutinas")return it.hecha?["SALIÓ","ok"]:it.activa?["POR SALIR",""]:["EN TIERRA","mut"];
- if(k==="todos")return it.done?["SALIÓ","ok"]:it.prio===1?["ABORDANDO","go"]:["EN ESPERA",""];
- return it.pasado?["SALIÓ","ok"]:it.faltan===0?["ABORDANDO","go"]:["LLEGA EN "+it.faltan+" D",""]}
+ if(k==="metas")return [it.prog+"%",it.prog>=100?"ok":""];
+ if(k==="rutinas")return it.hecha?["✓ Hecha","ok"]:it.activa?["Te toca","go"]:["Descanso","mut"];
+ if(k==="todos"){if(it.done)return ["✓ Lista","ok"];
+  const i=data.todos.filter(x=>!x.done).findIndex(x=>x.id===it.id); // lugar entre las pendientes
+  return i===0?["Empieza aquí","go"]:i===1?["Después",""]:["Más tarde","mut"]}
+ return it.pasado?["✓ Pasó","ok"]:it.faltan===0?["Hoy","go"]:it.faltan===1?["Mañana",""]:["En "+it.faltan+" días",""]}
+let pasada=0; // cuánto tarda en recorrerse el texto más largo (milisegundos)
+function cinta(el){let max=0;el.querySelectorAll(".fr i").forEach(t=>{
+  const sobra=t.offsetWidth-t.parentElement.clientWidth;if(sobra<=0)return;
+  const ms=3000+sobra*25,pausaFin=1500/ms;max=Math.max(max,ms); // se detiene 1.5 s al inicio y al final
+  t.animate([{transform:"translateX(0)"},{transform:"translateX(0)",offset:pausaFin},{transform:`translateX(${-sobra}px)`,offset:1-pausaFin},{transform:`translateX(${-sobra}px)`}],{duration:ms,iterations:Infinity})});
+ return max}
+let tRes;window.addEventListener("resize",()=>{clearTimeout(tRes);tRes=setTimeout(()=>tablero(),200)});
 function tablero(anim){
  const el=$("tablero");if(!compacto()||pausa){el.innerHTML="";return}
  const l=lista(tab),n=l.length;
- el.innerHTML=Array.from({length:4},(_,j)=>{if(j>=n)return `<div class="fr"></div>`;const it=l[(bi+j)%n],[s,c]=estado(tab,it);return `<div class="fr"><b class="${c}">${s}</b><span>${esc(it.text)}</span></div>`}).join("");
+ el.innerHTML=Array.from({length:4},(_,j)=>{if(j>=n)return `<div class="fr"></div>`;const it=l[(bi+j)%n],[s,c]=estado(tab,it);return `<div class="fr"><b class="${c}">${s}</b><span><i>${esc(it.text)}</i></span></div>`}).join("");pasada=cinta(el);
  if(anim)[...el.children].forEach((f,j)=>f.animate([{transform:"rotateX(-90deg)",opacity:0},{transform:"none",opacity:1}],{duration:380,delay:j*90,easing:"ease-out",fill:"backwards"}))}
-function tickTablero(){setTimeout(()=>{if(!pausa&&compacto()&&data[tab].length>4){bi=(bi+1+Math.floor(Math.random()*2))%data[tab].length;tablero(true)}tickTablero()},rnd(3000,6000))}
+function tickTablero(){setTimeout(()=>{if(!pausa&&compacto()&&data[tab].length>4){bi=(bi+1+Math.floor(Math.random()*2))%data[tab].length;tablero(true)}tickTablero()},Math.max(rnd(3000,6000),pasada))}
 
 // ---- personalización ----
 const TEMAS={
@@ -1036,7 +1052,8 @@ function cuerpo(){ // contenido de la sección abierta del menú
  if(sec==="general")return `${hayBandeja?`<label class="pf"><span>Al cerrar con la X</span><select id="cb"><option value="0">Salir del programa</option><option value="1"${cerrarBandeja?" selected":""}>Seguir en la bandeja</option></select></label>`:""}<p class="sub">Minimizar deja el programa en la barra de tareas.</p>${instalado?`<div class="row">${btn('data-mant="desinstalar"',"Desinstalar Mi Organizador")}</div>`:""}`;
  if(ocupado)return `<div class="giro" role="status" aria-label="Espera"></div><p class="sub" style="text-align:center">${ocupado}</p>`;
  return `<p class="sub">Versión instalada: ${verActual}</p><p>${updTxt||"Aún no se ha comprobado."}</p><div class="row">${updNueva?btn('data-acc="instalar"',"Actualizar ahora",""):btn('data-acc="buscar"',"Buscar actualizaciones")}</div>`}
-function persUI(){$("pers").innerHTML=`<div class="card menu" role="dialog" aria-label="Menú"><nav>${Object.entries(SECS).map(([k,n])=>`<button class="mi${k===sec?" on":""}" data-sec="${k}">${n}</button>`).join("")}</nav><section><h3>${SECS[sec]}</h3>${cuerpo()}<div class="row fin">${btn('id="pcl"',"Cerrar","")}</div></section></div>`}
+let secAnterior="";
+function persUI(){const c0=$("pers").querySelector(".cont"),y=c0&&secAnterior===sec?c0.scrollTop:0;secAnterior=sec;$("pers").innerHTML=`<div class="card menu" role="dialog" aria-label="Menú"><nav>${Object.entries(SECS).map(([k,n])=>`<button class="mi${k===sec?" on":""}" data-sec="${k}">${n}</button>`).join("")}</nav><section><h3>${SECS[sec]}</h3><div class="cont">${cuerpo()}</div><div class="fin">${btn('id="pcl"',"Cerrar","")}</div></section></div>`;$("pers").querySelector(".cont").scrollTop=y}
 $("pers").addEventListener("input",e=>{const k=e.target.dataset.c;if(!k)return;const t=e.target.type;tema[k]=t==="checkbox"?e.target.checked:t==="range"?+e.target.value:e.target.value;aplicar(tema)});
 $("pers").addEventListener("change",e=>{if(e.target.id==="cb")cerrarBandeja=e.target.value==="1";guardarTema()});
 $("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.pywebview.api;

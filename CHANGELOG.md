@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.0.0-beta.3
+- Botón Cerrar fijo en el menú, tablero con textos más claros y en movimiento, y varios errores corregidos.
+
 ## 1.0.0-beta.2
 - Rendimiento: solo se redibuja lo que cambia, listas largas más ligeras y arranque sin cargar el cifrado.
 
