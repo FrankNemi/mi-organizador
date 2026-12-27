@@ -1,5 +1,8 @@
 # Cambios
 
+## 1.0.0-beta.2
+- Rendimiento: solo se redibuja lo que cambia, listas largas más ligeras y arranque sin cargar el cifrado.
+
 ## 1.0.0-beta.1
 - Primera beta. Versiones anteriores renumeradas a 0.x.
 

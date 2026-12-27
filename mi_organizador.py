@@ -35,13 +35,12 @@ try:
 except Exception:
     Image = None
     pystray = None  # la bandeja necesita Pillow
-try:
-    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
-except Exception:
-    AESGCM = None
+import importlib.util
 
-VERSION = "1.0.0-beta.1"
+# Solo se comprueba que exista; se carga hasta que se usa, para abrir más rápido
+CRIPTO = importlib.util.find_spec("cryptography") is not None
+
+VERSION = "1.0.0-beta.2"
 # Repositorio de GitHub ("usuario/nombre"). Lo rellena solo herramientas/compilar.py al publicar.
 REPO = ""
 UPDATE_URL = f"https://github.com/{REPO}/releases/latest/download/version.json" if REPO else ""
@@ -99,10 +98,12 @@ def dialogo(tipo, **kw):
 
 def derivar(clave, sal):
     """Llave de 256 bits a partir de una contraseña (scrypt: lento y costoso de adivinar)."""
+    from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
     return Scrypt(salt=sal, length=32, n=2**15, r=8, p=1).derive(clave.encode("utf-8"))
 
 
 def cifrar(datos, clave):
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     sal, nonce = secrets.token_bytes(16), secrets.token_bytes(12)
     return MAGIA + sal + nonce + AESGCM(derivar(clave, sal)).encrypt(nonce, zlib.compress(datos, 6), MAGIA + sal)
 
@@ -110,6 +111,7 @@ def cifrar(datos, clave):
 def descifrar(blob, clave):
     if blob[:6] != MAGIA:
         raise ValueError("formato")
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     sal, nonce = blob[6:22], blob[22:34]
     raw = AESGCM(derivar(clave, sal)).decrypt(nonce, blob[34:], MAGIA + sal)  # falla si la llave o el archivo no son correctos
     z = zlib.decompressobj()
@@ -494,7 +496,7 @@ class Api:
     def respaldar(self, clave):
         if self._bloqueada:
             return None
-        if AESGCM is None:
+        if not CRIPTO:
             return {"estado": "sin_cripto"}
         if len(clave or "") < 8:
             return {"estado": "corta"}
@@ -518,7 +520,7 @@ class Api:
     def restaurar(self, clave):
         if self._bloqueada:
             return None
-        if AESGCM is None:
+        if not CRIPTO:
             return {"estado": "sin_cripto"}
         ruta = dialogo("OPEN", file_types=("Respaldo cifrado (*.moorg)",))
         if not ruta:
@@ -614,7 +616,7 @@ class Api:
         return True
 
     def poner_clave(self, actual, nueva):
-        if self._bloqueada or AESGCM is None:
+        if self._bloqueada or not CRIPTO:
             return {"estado": "error"}
         if self._cfg("lock") and not self._verificar(actual):
             return {"estado": "mala"}
@@ -805,6 +807,8 @@ label.sub,.sub label{display:block}
 .fin{justify-content:flex-end;margin-top:14px}
 .giro{width:40px;height:40px;margin:22px auto 8px;border:4px solid rgba(255,255,255,.15);border-top-color:var(--acc);border-radius:50%;animation:giro 1s linear infinite}
 @keyframes giro{to{transform:rotate(360deg)}}
+/* content-visibility: el navegador no dibuja los elementos que están fuera de la vista */
+.list.larga .item:not(.bst){content-visibility:auto;contain-intrinsic-size:auto 95px}
 </style></head><body>
 <div id="fondo"></div>
 <nav id="tabs" aria-label="Ficheros"></nav>
@@ -837,7 +841,10 @@ const REP=["No se repite","Cada semana","Cada mes","Cada año"];
 const NOM=["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"],MES=["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"];
 const freqTxt=r=>r.freq==="Intercalado"?dias(r.on_days)+" sí, "+dias(r.off_days)+" no":r.freq==="Días específicos"?(r.dias||"").split(",").filter(Boolean).map(i=>NOM[i]).join(", "):r.freq;
 const call=async(m,...a)=>{await window.pywebview.api[m](...a);await cargar()};
-async function cargar(){data=await window.pywebview.api.listar();renderAll()}
+const firma={}; // "huella" de los datos que ya están dibujados en cada panel
+async function cargar(){const d=await window.pywebview.api.listar();if(!d)return;data=d;
+ const cambiados=K.filter(k=>{const f=JSON.stringify(d[k]);if(firma[k]===f)return false;firma[k]=f;return true});
+ cambiados.forEach(render);if(cambiados.length){tabsUI();tablero()}}
 
 function cuenta(e){const n=e.faltan;if(e.pasado)return["Ya pasó",""];if(n===0)return["Hoy","hoy"];if(n===1)return["Mañana","pronto"];
  if(n<7)return["En "+n+" días","pronto"];const w=Math.floor(n/7),r=n%7;return["En "+w+(w==1?" semana":" semanas")+(r?" y "+r+" d":""),""]}
@@ -852,7 +859,10 @@ function lista(k){
   else{const[it]=pend.splice(idx,1);pend.splice(Math.round(idx*p),0,it);it._b=1-p;it._m=b.msg}}
  return pend.concat(rest)}
 
-setInterval(()=>{const b=boost;if(b&&!pausa&&!editing[b.k]){render(b.k);if(!boost)tabsUI()}},10000);
+setInterval(()=>{const b=boost;if(!b||pausa||editing[b.k])return;
+ const l=lista(b.k),lis=[...$(b.k).querySelectorAll("li[data-id]")];
+ if(!boost||lis.map(x=>x.dataset.id).join()!==l.map(x=>x.id).join()){render(b.k);tabsUI();return}
+ const it=l.find(x=>x.id===b.id),li=lis.find(x=>x.dataset.id==b.id);if(it&&li)li.style.setProperty("--b",it._b)},10000);
 
 function formHTML(k,it){it=it||{};const n=data[k].length;let x="";
  const pr=P3.includes(k)?`<label class="sub">Prioridad (1 = la más alta)<input type="number" name="prio" min="1" max="${it.id?n:n+1}" value="${it.prio||n+1}"></label>`:"";
@@ -884,7 +894,8 @@ function itemHTML(k,it){
 
 function render(k){
  const el=document.getElementById(k),c=cfg[k],l=lista(k),old={};
- el.querySelectorAll("li[data-id]").forEach(li=>old[li.dataset.id]=li.getBoundingClientRect().top);
+ const larga=l.length>40; // con muchos elementos se omite la animación de reacomodo
+ if(!larga)el.querySelectorAll("li[data-id]").forEach(li=>old[li.dataset.id]=li.getBoundingClientRect().top);
  const sc=(el.querySelector(".list")||{}).scrollTop||0;
  let h=`<div class="ph"><span class="ic">${c.icon}</span><h2>${c.title}</h2><button class="add" data-act="new" aria-label="Añadir a ${c.title}">+</button></div><ul class="list">`;
  if(editing[k]==="new")h+=`<li class="item">${formHTML(k)}</li>`;
@@ -895,7 +906,7 @@ function render(k){
  const fa=editing[k]!=null&&el.querySelector("form");let g=null;
  if(fa)g={id:fa.dataset.id,v:[...fa.elements].map(x=>x.type==="checkbox"?x.checked:x.value),foco:[...fa.elements].indexOf(document.activeElement)};
  el.innerHTML=h;
- const ul=el.querySelector(".list");ul.scrollTop=sc;
+ const ul=el.querySelector(".list");ul.classList.toggle("larga",larga);ul.scrollTop=sc;
  ul.querySelectorAll("li[data-id]").forEach(li=>{const o=old[li.dataset.id];if(o==null||!li.animate)return;
   const dy=o-li.getBoundingClientRect().top;if(Math.abs(dy)>1)li.animate([{transform:`translateY(${dy}px)`},{transform:"none"}],{duration:700,easing:"cubic-bezier(.2,.8,.2,1)"})});
  const fn=editing[k]!=null&&el.querySelector("form");
@@ -903,7 +914,7 @@ function render(k){
   [...fn.elements].forEach((x,i)=>{if(x.type==="checkbox")x.checked=g.v[i];else if(x.tagName!=="BUTTON")x.value=g.v[i];if(x.name==="freq"||x.name==="prog")x.dispatchEvent(new Event(x.name==="freq"?"change":"input",{bubbles:true}))});
   if(g.foco>=0)fn.elements[g.foco].focus()}
  else if(fn)fn.elements[0].focus()}
-const renderAll=()=>{K.forEach(render);tabsUI();tablero()};
+const renderAll=()=>{K.forEach(k=>delete firma[k]);K.forEach(render);tabsUI();tablero()};
 
 document.addEventListener("click",async e=>{
  const b=e.target.closest("[data-act]");if(!b||!b.closest(".panel"))return;
@@ -924,7 +935,7 @@ document.addEventListener("submit",async e=>{e.preventDefault();if(e.target.id==
  const f=e.target,k=f.dataset.k,fd=new FormData(f),o=Object.fromEntries(fd);o.dias=fd.getAll("dias").join(",");
  if(o.freq==="Días específicos"&&!o.dias){f.querySelector(".err").hidden=false;return}
  if(f.dataset.id)o.id=+f.dataset.id;
- editing[k]=null;enviando=true;try{await call("guardar",k,o)}finally{enviando=false}});
+ editing[k]=null;delete firma[k];enviando=true;try{await call("guardar",k,o)}finally{enviando=false}});
 document.addEventListener("input",e=>{if(e.target.name==="prog")e.target.parentElement.querySelector(".pv").textContent=e.target.value});
 document.addEventListener("change",e=>{if(e.target.name==="freq"){const f=e.target.closest("form"),v=e.target.value;f.querySelector(".inter").style.display=v==="Intercalado"?"block":"none";f.querySelector(".dsem").style.display=v==="Días específicos"?"block":"none"}});
 document.addEventListener("keydown",e=>{if(e.key==="Escape"){$("pers").hidden=true;K.forEach(k=>editing[k]=null);renderAll()}});
@@ -1058,7 +1069,7 @@ function aplicarFondo(){const f=$("fondo"),t=tema,st=f.style;
 async function cargarFondo(){fondoURL=(await window.pywebview.api.fondo())||"";aplicarFondo()}
 async function entrar(){const e=await window.pywebview.api.bloqueo_estado();bloqueoActivo=e.activo;$("lock").hidden=!e.bloqueada;
  if(e.bloqueada){$("pers").hidden=true;$("dlg").hidden=true;K.forEach(k=>editing[k]=null);data={metas:[],rutinas:[],todos:[],eventos:[]};fondoURL="";aplicarFondo();renderAll();$("lk").focus();return}
- await cargar();await cargarFondo()}
+ await cargar();if(!fondoURL)await cargarFondo()}
 $("lkf").onsubmit=async e=>{e.preventDefault();const ok=await window.pywebview.api.desbloquear($("lk").value);$("lk").value="";$("lkm").textContent=ok?"":"Contraseña incorrecta";if(ok)entrar()};
 function pedir(tit,campos,nota,gen){return new Promise(res=>{const d=$("dlg");
  d.innerHTML=`<form class="card" role="dialog" aria-label="${tit}"><h3>${tit}</h3>${nota?`<div class="sub">${nota}</div>`:""}${campos.map(([n,l])=>`<label class="pf"><span>${l}</span><input type="password" name="${n}" autocomplete="off" required></label>`).join("")}${gen?`<button class="btn g" type="button" data-g>🎲 Generar llave segura</button>`:""}<div class="row"><button class="btn g" type="button" data-x>Cancelar</button><button class="btn">Aceptar</button></div></form>`;

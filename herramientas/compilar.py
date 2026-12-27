@@ -45,7 +45,8 @@ def main():
     fuente.write_text(preparar(codigo, version, repo), encoding="utf-8")
 
     orden = [sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean", "--onedir", "--windowed",
-             "--name", "MiOrganizador", "--hidden-import", "pystray._win32"]
+             "--name", "MiOrganizador", "--hidden-import", "pystray._win32",
+             "--exclude-module", "tkinter", "--exclude-module", "unittest"]
     icono = RAIZ / "icono.ico"
     if icono.exists():
         orden += ["--icon", str(icono), "--add-data", f"{icono}{os.pathsep}."]
