@@ -1,16 +1,16 @@
 name: Publicar version
-# Se ejecuta solo cuando subes una etiqueta de version, por ejemplo v1.6.1
+# Se ejecuta solo cuando subes una etiqueta de version, por ejemplo v1.0.0-beta.4 | Runs only when you push a version tag
 on:
   push:
     tags: ["v*.*.*"]
 permissions:
-  contents: write   # permiso para crear la publicacion (Release)
+  contents: write   # permiso para crear la publicacion (Release) | permission to create the Release
 jobs:
   instalador:
-    runs-on: windows-latest   # una PC con Windows que presta GitHub
+    runs-on: windows-latest   # una PC con Windows que presta GitHub | a Windows PC lent by GitHub
     steps:
-      - uses: actions/checkout@v7        # descarga tu codigo
-      - uses: actions/setup-python@v7    # instala Python
+      - uses: actions/checkout@v7        # descarga tu codigo | get your code
+      - uses: actions/setup-python@v7    # instala Python | install Python
         with:
           python-version: "3.12"
       - name: Instalar dependencias
@@ -23,5 +23,5 @@ jobs:
         run: python herramientas/compilar.py
       - name: Publicar
         env:
-          GH_TOKEN: ${{ github.token }}   # llave temporal que GitHub crea sola
+          GH_TOKEN: ${{ github.token }}   # llave temporal que GitHub crea sola | temporary key created by GitHub
         run: gh release create "${{ github.ref_name }}" Output/Instalar_MiOrganizador.exe Output/version.json --title "Mi Organizador ${{ github.ref_name }}" --generate-notes

@@ -1,5 +1,5 @@
-"""Crea MiOrganizador.exe, el instalador y version.json.
-Lo usan construir_instalador.bat (en tu PC) y GitHub (al publicar una versión).
+"""Crea MiOrganizador.exe, el instalador y version.json. | Builds the app, the installer and version.json.
+Lo usan construir_instalador.bat (en tu PC) y GitHub (al publicar una versión). | Used by the .bat (your PC) and GitHub (on release).
 """
 import hashlib
 import json
@@ -14,13 +14,13 @@ RAIZ = Path(__file__).resolve().parent.parent
 
 
 def preparar(codigo, version, repo):
-    """Escribe la versión y el repositorio dentro de una copia del programa."""
+    """Escribe la versión y el repositorio dentro de una copia del programa. | Writes version and repo into a copy of the app."""
     codigo = re.sub(r'^VERSION = ".*?"', f'VERSION = "{version}"', codigo, count=1, flags=re.M)
     return re.sub(r'^REPO = ".*?"', f'REPO = "{repo}"', codigo, count=1, flags=re.M)
 
 
 def buscar_inno():
-    """Busca ISCC.exe, el compilador de Inno Setup (versión 7 o 6)."""
+    """Busca ISCC.exe, el compilador de Inno Setup (versión 7 o 6). | Finds the Inno Setup compiler."""
     bases = [os.environ.get("ProgramFiles"), os.environ.get("ProgramFiles(x86)"),
              os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs")]
     for base in filter(None, bases):
@@ -33,7 +33,7 @@ def buscar_inno():
 
 def main():
     codigo = (RAIZ / "mi_organizador.py").read_text(encoding="utf-8")
-    etiqueta = os.environ.get("GITHUB_REF_NAME", "")  # la etiqueta que subiste, por ejemplo v1.6.1
+    etiqueta = os.environ.get("GITHUB_REF_NAME", "")  # la etiqueta que subiste, por ejemplo v1.0.0-beta.4 | the tag you pushed
     if re.fullmatch(r"v\d+\.\d+\.\d+(-beta\.\d+)?", etiqueta):
         version = etiqueta[1:]
     else:
@@ -58,7 +58,7 @@ def main():
     subprocess.run([inno, f"/DVersion={version}", "instalador.iss"], cwd=RAIZ, check=True)
 
     instalador = RAIZ / "Output" / "Instalar_MiOrganizador.exe"
-    if repo:  # archivo que el programa lee para saber si hay una versión nueva
+    if repo:  # archivo que el programa lee para saber si hay una versión nueva | the app reads this to detect updates
         datos = {"version": version,
                  "url": f"https://github.com/{repo}/releases/download/v{version}/{instalador.name}",
                  "sha256": hashlib.sha256(instalador.read_bytes()).hexdigest()}

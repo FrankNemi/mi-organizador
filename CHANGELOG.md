@@ -1,4 +1,7 @@
-# Cambios
+# Cambios | Changelog
+
+## 1.0.0-beta.4
+- App en español e inglés; notas bilingües y documentación. | App in Spanish and English; bilingual comments and docs.
 
 ## 1.0.0-beta.3
 - Botón Cerrar fijo en el menú, tablero con textos más claros y en movimiento, y varios errores corregidos.

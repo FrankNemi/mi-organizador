@@ -1,4 +1,10 @@
-"""Mi Organizador: metas, rutinas, cosas por hacer y eventos.
+"""MAPA DEL ARCHIVO | FILE MAP
+1) Python: base de datos, seguridad, ventana y actualizador | database, security, window, updater
+2) HTML + CSS: lo que se ve | what you see          (desde | from  HTML = r)
+3) JavaScript: lo que pasa al hacer clic | what happens on click   (desde | from <script>)
+Más detalle | More details: docs/
+
+Mi Organizador: metas, rutinas, cosas por hacer y eventos. | My Organizer: goals, routines, to-dos and events.
 Programa de escritorio (Python + SQLite + pywebview).
 """
 import calendar
@@ -34,14 +40,14 @@ try:
     from PIL import Image, ImageDraw
 except Exception:
     Image = None
-    pystray = None  # la bandeja necesita Pillow
+    pystray = None  # la bandeja necesita Pillow | the tray icon needs Pillow
 import importlib.util
 
-# Solo se comprueba que exista; se carga hasta que se usa, para abrir más rápido
+# Solo se comprueba que exista; se carga hasta que se usa, para abrir más rápido | only check it exists; load it on first use so the app opens faster
 CRIPTO = importlib.util.find_spec("cryptography") is not None
 
-VERSION = "1.0.0-beta.3"
-# Repositorio de GitHub ("usuario/nombre"). Lo rellena solo herramientas/compilar.py al publicar.
+VERSION = "1.0.0-beta.4"
+# Repositorio de GitHub ("usuario/nombre"). Lo rellena solo herramientas/compilar.py al publicar. | herramientas/compilar.py fills it in automatically when publishing.
 REPO = ""
 UPDATE_URL = f"https://github.com/{REPO}/releases/latest/download/version.json" if REPO else ""
 TABLAS = ("metas", "rutinas", "todos", "eventos")
@@ -53,7 +59,7 @@ RANGOS = (("pa", 30, 100, 78), ("rad", 4, 36, 26), ("fs", 80, 130, 100), ("bzoom
           ("bgy", 0, 100, 50), ("bvelo", 0, 90, 35), ("bblur", 0, 20, 0), ("bbri", 50, 150, 100), ("bsat", 0, 200, 100))
 MAGIA = b"MOENC1"
 MAX_BLOB = 64 * 2**20
-# Ahorro de RAM del motor web (si algo se ve raro, deja esta cadena vacía: "")
+# Ahorro de RAM del motor web (si algo se ve raro, deja esta cadena vacía: "") | saves web engine RAM (if something looks odd, leave this string empty)
 ARGS_MEMORIA = "--enable-low-end-device-mode --js-flags=--max-old-space-size=64"
 
 
@@ -97,7 +103,7 @@ def dialogo(tipo, **kw):
 
 
 def derivar(clave, sal):
-    """Llave de 256 bits a partir de una contraseña (scrypt: lento y costoso de adivinar)."""
+    """Llave de 256 bits a partir de una contraseña (scrypt: lento y costoso de adivinar). | 256-bit key from a password (scrypt: slow and expensive to guess)."""
     from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
     return Scrypt(salt=sal, length=32, n=2**15, r=8, p=1).derive(clave.encode("utf-8"))
 
@@ -113,7 +119,7 @@ def descifrar(blob, clave):
         raise ValueError("formato")
     from cryptography.hazmat.primitives.ciphers.aead import AESGCM
     sal, nonce = blob[6:22], blob[22:34]
-    raw = AESGCM(derivar(clave, sal)).decrypt(nonce, blob[34:], MAGIA + sal)  # falla si la llave o el archivo no son correctos
+    raw = AESGCM(derivar(clave, sal)).decrypt(nonce, blob[34:], MAGIA + sal)  # falla si la llave o el archivo no son correctos | fails if the key or the file is wrong
     z = zlib.decompressobj()
     out = z.decompress(raw, MAX_BLOB)
     if z.unconsumed_tail:
@@ -122,7 +128,7 @@ def descifrar(blob, clave):
 
 
 def color_ventana(fondo, texto):
-    """Barra de título y borde con los colores del tema (Windows 11; en Windows 10 solo modo oscuro)."""
+    """Barra de título y borde con los colores del tema (Windows 11; en Windows 10 solo modo oscuro). | Title bar and border use theme colors (Windows 11; Windows 10 only dark mode)."""
     if os.name != "nt":
         return
     try:
@@ -162,7 +168,7 @@ def icono_bandeja():
 
 
 def instancia_unica():
-    """Permite una sola ventana. Si ya hay otra abierta, le pide mostrarse y devuelve None."""
+    """Permite una sola ventana. Si ya hay otra abierta, le pide mostrarse y devuelve None. | Single instance: if already open, ask it to show itself and return None."""
     if os.name != "nt":
         return 0
     import ctypes
@@ -170,11 +176,11 @@ def instancia_unica():
     k = ctypes.WinDLL("kernel32", use_last_error=True)
     k.CreateMutexW.restype = k.CreateEventW.restype = wintypes.HANDLE
     k.SetEvent.argtypes = [wintypes.HANDLE]
-    k.CreateMutexW(None, False, "Local\\MiOrganizadorUnico")  # "mutex": candado con nombre de Windows
-    ya_abierto = ctypes.get_last_error() == 183  # 183 = ERROR_ALREADY_EXISTS (ya existe)
-    evento = k.CreateEventW(None, False, False, "Local\\MiOrganizadorMostrar")  # "evento": timbre entre programas
+    k.CreateMutexW(None, False, "Local\\MiOrganizadorUnico")  # "mutex": candado con nombre de Windows | mutex = a named Windows lock
+    ya_abierto = ctypes.get_last_error() == 183  # 183 = ERROR_ALREADY_EXISTS (ya existe) | it already exists
+    evento = k.CreateEventW(None, False, False, "Local\\MiOrganizadorMostrar")  # "evento": timbre entre programas | event = a doorbell between programs
     if ya_abierto:
-        ctypes.windll.user32.AllowSetForegroundWindow(-1)  # permite que la otra ventana pase al frente
+        ctypes.windll.user32.AllowSetForegroundWindow(-1)  # permite que la otra ventana pase al frente | lets the other window come to the front
         k.SetEvent(evento)
         return None
     return evento
@@ -187,7 +193,7 @@ def mostrar_ventana(win):
 
 
 def escuchar(evento, win):
-    """Espera a que alguien intente abrir el programa otra vez y muestra esta ventana."""
+    """Espera a que alguien intente abrir el programa otra vez y muestra esta ventana. | Wait for a second launch attempt and show this window."""
     import ctypes
     from ctypes import wintypes
     k = ctypes.WinDLL("kernel32")
@@ -214,13 +220,14 @@ def iniciar_bandeja(win, api):
 
     def cerrando():
         if api.cerrar_bandeja and not estado["salir"] and not api.saliendo:
-            # En otro hilo: llamar a la página desde este evento congelaría la ventana
+            # En otro hilo: llamar a la página desde este evento congelaría la ventana | use another thread: calling the page from this event would freeze the window
             threading.Thread(target=ocultar, daemon=True).start()
             return False
         icono.stop()
 
     icono = pystray.Icon("MiOrganizador", icono_bandeja(), "Mi Organizador",
-                         pystray.Menu(pystray.MenuItem("Abrir", mostrar, default=True), pystray.MenuItem("Salir", salir)))
+                         pystray.Menu(pystray.MenuItem(lambda _: "Open" if api._cfg("idioma") == "en" else "Abrir", mostrar, default=True),
+                                     pystray.MenuItem(lambda _: "Quit" if api._cfg("idioma") == "en" else "Salir", salir)))
     win.events.closing += cerrando
     threading.Thread(target=icono.run, daemon=True).start()
 
@@ -236,7 +243,7 @@ def despues(win, api, evento):
 
 
 def orden_version(v):
-    """Convierte la versión en números comparables. La estable 1.0.0 es mayor que sus betas."""
+    """Convierte la versión en números comparables. La estable 1.0.0 es mayor que sus betas. | Turn a version into comparable numbers. Stable 1.0.0 is greater than its betas."""
     m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)(?:-beta\.(\d+))?", str(v))
     if not m:
         raise ValueError(v)
@@ -249,7 +256,7 @@ class Api:
         self._lock = threading.Lock()
         self._info = {}
         ruta = ruta_db()
-        copia = f"{ruta}.antes-{VERSION}"  # copia automática antes de actualizar la base de datos
+        copia = f"{ruta}.antes-{VERSION}"  # copia automática antes de actualizar la base de datos | automatic copy before upgrading the database
         if os.path.exists(ruta) and not os.path.exists(copia):
             shutil.copy2(ruta, copia)
         self._db = sqlite3.connect(ruta, check_same_thread=False)
@@ -277,7 +284,7 @@ class Api:
         self.saliendo = False
         self._db.commit()
 
-    # ---- utilidades internas ----
+    # ---- utilidades internas ---- | internal helpers
     def _cfg(self, k, d=""):
         r = self._db.execute("SELECT v FROM config WHERE k=?", (k,)).fetchone()
         return r[0] if r else d
@@ -323,7 +330,7 @@ class Api:
         return True
 
     def _racha_viva(self, r, hoy):
-        """La racha sigue si no se saltó ningún día en que tocaba hacer la rutina."""
+        """La racha sigue si no se saltó ningún día en que tocaba hacer la rutina. | The streak survives if no scheduled day was skipped."""
         if not r["last"]:
             return False
         d = dt.date.fromisoformat(r["last"]) + dt.timedelta(1)
@@ -335,7 +342,7 @@ class Api:
             d += dt.timedelta(1)
         return True
 
-    # ---- API expuesta a la interfaz ----
+    # ---- API expuesta a la interfaz ---- | API called by the user interface (JavaScript)
     def listar(self):
         if self._bloqueada:
             return None
@@ -458,7 +465,7 @@ class Api:
             self._db.commit()
         return True
 
-    # ---- personalización ----
+    # ---- personalización ---- | customization
     def tema_actual(self):
         try:
             return json.loads(self._cfg("tema", "{}"))
@@ -466,7 +473,12 @@ class Api:
             return {}
 
     def config(self):
-        return {"tema": self.tema_actual(), "cerrar_bandeja": self.cerrar_bandeja, "bandeja": pystray is not None, "instalado": bool(getattr(sys, "frozen", False)), "version": VERSION}
+        return {"tema": self.tema_actual(), "cerrar_bandeja": self.cerrar_bandeja, "bandeja": pystray is not None, "instalado": bool(getattr(sys, "frozen", False)), "version": VERSION,
+                "idioma": self._cfg("idioma", "es")}
+
+    def guardar_idioma(self, idioma):  # "es" o "en" | "es" or "en"
+        self._set_cfg("idioma", "en" if idioma == "en" else "es")
+        return True
 
     def guardar_config(self, tema, cerrar):
         try:
@@ -488,7 +500,7 @@ class Api:
             color_ventana(fondo, texto)
         return True
 
-    # ---- respaldo cifrado (AES-256-GCM + scrypt) ----
+    # ---- respaldo cifrado (AES-256-GCM + scrypt) ---- | encrypted backup
     def generar_llave(self):
         a = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         return "-".join("".join(secrets.choice(a) for _ in range(5)) for _ in range(5))
@@ -508,7 +520,7 @@ class Api:
         try:
             with self._lock:
                 tablas = {x: [dict(r) for r in self._db.execute(f"SELECT * FROM {x}")] for x in TABLAS}
-                cfg = {r[0]: r[1] for r in self._db.execute("SELECT k,v FROM config WHERE k IN ('tema','fondo','cerrar_bandeja')")}
+                cfg = {r[0]: r[1] for r in self._db.execute("SELECT k,v FROM config WHERE k IN ('tema','fondo','cerrar_bandeja','idioma')")}
             datos = json.dumps({"v": 2, "tablas": tablas, "config": cfg}, ensure_ascii=False).encode("utf-8")
             with open(ruta + ".tmp", "wb") as f:
                 f.write(cifrar(datos, clave))
@@ -542,7 +554,7 @@ class Api:
                     for r in tablas.get(t, []):
                         r = {c: v for c, v in r.items() if c in cols}
                         self._db.execute(f"INSERT INTO {t}({','.join(r)}) VALUES({','.join('?' * len(r))})", tuple(r.values()))
-                for k in ("tema", "fondo", "cerrar_bandeja"):
+                for k in ("tema", "fondo", "cerrar_bandeja", "idioma"):
                     if isinstance(cfg.get(k), str):
                         self._db.execute("INSERT OR REPLACE INTO config(k,v) VALUES(?,?)", (k, cfg[k]))
                 self._db.commit()
@@ -552,7 +564,7 @@ class Api:
             return {"estado": "error"}
         return {"estado": "ok"}
 
-    # ---- imagen de fondo ----
+    # ---- imagen de fondo ---- | background image
     def elegir_fondo(self):
         if self._bloqueada:
             return None
@@ -565,7 +577,7 @@ class Api:
             if Image:
                 with Image.open(ruta) as im:
                     im = im.convert("RGB")
-                    im.thumbnail((1920, 1080))  # menos RAM: nunca se guarda mayor que Full HD
+                    im.thumbnail((1920, 1080))  # menos RAM: nunca se guarda mayor que Full HD | less RAM: never stored larger than Full HD
                     buf = io.BytesIO()
                     im.save(buf, "JPEG", quality=82, optimize=True)
                 datos, mime = buf.getvalue(), "jpeg"
@@ -591,7 +603,7 @@ class Api:
                 self._db.commit()
         return True
 
-    # ---- contraseña al abrir ----
+    # ---- contraseña al abrir ---- | password on startup
     def _verificar(self, clave):
         try:
             d = json.loads(self._cfg("lock"))
@@ -603,7 +615,7 @@ class Api:
         return {"activo": bool(self._cfg("lock")), "bloqueada": self._bloqueada}
 
     def desbloquear(self, clave):
-        time.sleep(min(10, self._fallos * 1.5))  # freno contra fuerza bruta
+        time.sleep(min(10, self._fallos * 1.5))  # freno contra fuerza bruta | slows down brute-force guessing
         if self._verificar(clave):
             self._bloqueada, self._fallos = False, 0
             return True
@@ -634,9 +646,9 @@ class Api:
             self._db.commit()
         return {"estado": "ok"}
 
-    # ---- desinstalar ----
+    # ---- desinstalar ---- | uninstall
     def desinstalar(self):
-        """Abre el desinstalador (unins000.exe, creado por el instalador) y cierra el programa."""
+        """Abre el desinstalador (unins000.exe, creado por el instalador) y cierra el programa. | Open the uninstaller (created by the installer) and close the app."""
         if self._bloqueada:
             return None
         exe = os.path.join(os.path.dirname(sys.executable), "unins000.exe")
@@ -649,15 +661,15 @@ class Api:
         webview.windows[0].destroy()
         return {"estado": "ok"}
 
-    # ---- actualizador ----
+    # ---- actualizador ---- | updater
     def _tipo_error(self, e):
-        """Traduce un fallo de red a un tipo de error que la persona pueda entender."""
-        if isinstance(e, urllib.error.HTTPError):  # el servidor contestó, pero con error (404 = no existe)
+        """Traduce un fallo de red a un tipo de error que la persona pueda entender. | Turn a network failure into an error type a person can understand."""
+        if isinstance(e, urllib.error.HTTPError):  # el servidor contestó, pero con error (404 = no existe) | the server answered with an error (404 = not found)
             return {"estado": "sin_publicacion" if e.code == 404 else "servidor", "version": VERSION}
         razon = getattr(e, "reason", e)
-        if isinstance(razon, ssl.SSLError):  # SSL = la conexión segura (https)
+        if isinstance(razon, ssl.SSLError):  # SSL = la conexión segura (https) | SSL = the secure connection
             return {"estado": "certificado", "version": VERSION}
-        try:  # ¿hay internet? Se intenta llegar a un servidor muy estable (1.1.1.1), sin enviar datos
+        try:  # ¿hay internet? Se intenta llegar a un servidor muy estable (1.1.1.1), sin enviar datos | without sending any data
             socket.create_connection(("1.1.1.1", 443), timeout=3).close()
         except OSError:
             return {"estado": "sin_internet", "version": VERSION}
@@ -681,12 +693,12 @@ class Api:
         return {"estado": "al_dia", "version": VERSION}
 
     def actualizar(self):
-        """Descarga el instalador, comprueba su huella SHA-256 y lo ejecuta en silencio."""
+        """Descarga el instalador, comprueba su huella SHA-256 y lo ejecuta en silencio. | Download the installer, verify its SHA-256 fingerprint and run it silently."""
         url = str(self._info.get("url", ""))
         esperado = str(self._info.get("sha256", "")).lower()
         if not getattr(sys, "frozen", False):
             return {"estado": "no_instalado"}
-        # Solo se aceptan descargas de las publicaciones de tu propio repositorio
+        # Solo se aceptan descargas de las publicaciones de tu propio repositorio | only downloads from your own repository releases are accepted
         if not url.startswith(f"https://github.com/{REPO}/releases/download/") or not re.fullmatch(r"[0-9a-f]{64}", esperado):
             return {"estado": "archivo"}
         try:
@@ -809,7 +821,7 @@ label.sub,.sub label{display:block}
 .menu .fin{display:flex;justify-content:flex-end;padding-top:10px}
 .giro{width:40px;height:40px;margin:22px auto 8px;border:4px solid rgba(255,255,255,.15);border-top-color:var(--acc);border-radius:50%;animation:giro 1s linear infinite}
 @keyframes giro{to{transform:rotate(360deg)}}
-/* content-visibility: el navegador no dibuja los elementos que están fuera de la vista */
+/* content-visibility: el navegador no dibuja los elementos que están fuera de la vista | the browser skips drawing off-screen items */
 .list.larga .item:not(.bst){content-visibility:auto;contain-intrinsic-size:auto 95px}
 @media(max-width:700px){.menu nav{flex-direction:row;flex-wrap:wrap;min-width:0}.menu .mi{padding:6px 8px;font-size:.85rem}}
 </style></head><body>
@@ -828,38 +840,218 @@ label.sub,.sub label{display:block}
 <div id="dlg" hidden></div>
 <div id="lock" hidden><form id="lkf" class="card"><h3>🔒 Mi Organizador</h3><input id="lk" type="password" autocomplete="off" placeholder="Contraseña" aria-label="Contraseña"><button class="btn">Entrar</button><div id="lkm" class="sub"></div></form></div>
 <script>
-const ESPERA_MIN=3, ESPERA_MAX=25, DECAY_MIN=[3,8]; // minutos: espera aleatoria entre sorpresas y cuánto tardan en volver a su lugar
+const ESPERA_MIN=3, ESPERA_MAX=25, DECAY_MIN=[3,8]; // minutos: espera aleatoria entre sorpresas y cuánto tardan en volver a su lugar | minutes: random wait between surprises, and time to sink back
 const cfg={metas:{icon:"🏆",title:"Mis Metas",empty:"Aún no tienes metas. Pulsa + para crear la primera."},
 rutinas:{icon:"🔄",title:"Mis Rutinas",empty:"Sin rutinas. Pulsa + para añadir una."},
 todos:{icon:"✅",title:"Cosas por Hacer del Día",empty:"Nada pendiente. Pulsa + para añadir una tarea."},
 eventos:{icon:"📅",title:"Eventos",empty:"Sin eventos. Pulsa + para añadir uno."}};
+// ---- idioma | language ----
+// El español es la clave; EN guarda su traducción | Spanish is the key; EN holds the translation
+const EN={"Mis Metas":"My Goals",
+"Mis Rutinas":"My Routines",
+"Cosas por Hacer del Día":"Today's To-Do",
+"Eventos":"Events",
+"Metas":"Goals",
+"Rutinas":"Routines",
+"Cosas por hacer":"To-do",
+"Añadir":"Add",
+"Prioridad (1 = la más alta)":"Priority (1 = highest)",
+"Progreso":"Progress",
+"Frecuencia":"Frequency",
+"Todos los días":"Every day",
+"Días específicos":"Specific days",
+"Lunes a viernes":"Monday to Friday",
+"Fines de semana":"Weekends",
+"Intercalado":"Alternating",
+"No se repite":"Does not repeat",
+"Cada semana":"Every week",
+"Cada mes":"Every month",
+"Cada año":"Every year",
+"Elige al menos un día":"Pick at least one day",
+"Días sí":"Days on",
+"Días no":"Days off",
+"Primer día activo":"First active day",
+"Fecha":"Date",
+"Hora":"Time",
+"Lugar (opcional)":"Place (optional)",
+"Notas (opcional)":"Notes (optional)",
+"Repetir":"Repeat",
+"¿Qué evento es?":"What is the event?",
+"Escribe aquí…":"Type here…",
+"Guardar":"Save",
+"Cancelar":"Cancel",
+"Aceptar":"OK",
+"Subir prioridad":"Raise priority",
+"Más prioridad":"More priority",
+"Bajar prioridad":"Lower priority",
+"Menos prioridad":"Less priority",
+"Editar":"Edit",
+"Borrar":"Delete",
+"¿Borrar?":"Delete?",
+"Posición de prioridad":"Priority position",
+"Restar 1%":"Subtract 1%",
+"Sumar 1%":"Add 1%",
+"Hecha":"Done",
+"Completada":"Completed",
+"descansa":"rest day",
+"racha":"streak",
+"Borrar completadas":"Clear completed",
+"Borrar pasados":"Clear past",
+"Ya pasó":"Past",
+"Hoy":"Today",
+"Mañana":"Tomorrow",
+"✓ Hecha":"✓ Done",
+"Te toca":"Your turn",
+"Descanso":"Rest",
+"✓ Lista":"✓ Done",
+"Empieza aquí":"Start here",
+"Después":"Next",
+"Más tarde":"Later",
+"✓ Pasó":"✓ Past",
+"✨ ¿Y si empiezas por esto?":"✨ How about starting here?",
+"🎲 Quizá hoy toca esto":"🎲 Maybe it's time for this",
+"🌙 Un empujoncito: mira esto":"🌙 A little nudge: look at this",
+"⭐ Coincidencia: esto te esperaba":"⭐ Coincidence: this was waiting for you",
+"🍀 Prueba con esto ahora":"🍀 Try this now",
+"🎨 Apariencia":"🎨 Appearance",
+"🖼️ Fondo":"🖼️ Background",
+"🔒 Seguridad":"🔒 Security",
+"💾 Respaldo":"💾 Backup",
+"⚙️ General":"⚙️ General",
+"🔄 Actualizaciones":"🔄 Updates",
+"Noche":"Night",
+"Bosque":"Forest",
+"Atardecer":"Sunset",
+"Océano":"Ocean",
+"Carbón":"Charcoal",
+"Fondo (arriba)":"Background (top)",
+"Fondo (abajo)":"Background (bottom)",
+"Recuadros":"Panels",
+"Transparencia de recuadros":"Panel opacity",
+"Borde de recuadros":"Panel border",
+"Texto":"Text",
+"Botones y acentos":"Buttons and accents",
+"Barras de navegación":"Navigation bars",
+"Barra y borde de la ventana":"Window title bar and border",
+"Esquinas":"Corners",
+"Tamaño del texto":"Text size",
+"Luna y estrellas":"Moon and stars",
+"Ajuste":"Fit",
+"Cubrir pantalla":"Fill screen",
+"Ajustar completa":"Fit whole image",
+"Mosaico":"Tile",
+"Tamaño original":"Original size",
+"Posición horizontal":"Horizontal position",
+"Posición vertical":"Vertical position",
+"Oscurecer (para leer mejor)":"Darken (easier reading)",
+"Desenfoque":"Blur",
+"Brillo":"Brightness",
+"Saturación (0 = blanco y negro)":"Saturation (0 = black and white)",
+"Elegir imagen…":"Choose image…",
+"Quitar":"Remove",
+"Contraseña para abrir el programa.":"Password to open the app.",
+"Cambiar contraseña":"Change password",
+"Poner contraseña":"Set password",
+"Guarda o recupera todos tus datos en un archivo cifrado (.moorg).":"Save or restore all your data in an encrypted file (.moorg).",
+"Respaldar":"Back up",
+"Restaurar":"Restore",
+"Al cerrar con la X":"When closing with X",
+"Salir del programa":"Quit the app",
+"Seguir en la bandeja":"Keep in the tray",
+"Minimizar deja el programa en la barra de tareas.":"Minimize keeps the app on the taskbar.",
+"Desinstalar Mi Organizador":"Uninstall Mi Organizador",
+"¿Seguro? Pulsa otra vez":"Sure? Press again",
+"Versión instalada: ":"Installed version: ",
+"Aún no se ha comprobado.":"Not checked yet.",
+"Actualizar ahora":"Update now",
+"Buscar actualizaciones":"Check for updates",
+"Restablecer":"Reset",
+"Cerrar":"Close",
+"Contraseña":"Password",
+"Entrar":"Unlock",
+"Menú":"Menu",
+"Contraseña incorrecta":"Wrong password",
+"Escribe algo antes de guardar":"Write something before saving",
+"Algo falló. Inténtalo de nuevo.":"Something failed. Try again.",
+"La imagen es demasiado grande":"The image is too large",
+"No se pudo leer la imagen":"Could not read the image",
+"Respaldo cifrado":"Encrypted backup",
+"Llave":"Key",
+"Repetir llave":"Repeat key",
+"Elige una llave de al menos 8 caracteres o genera una y guárdala. Sin la llave NO se puede recuperar el respaldo.":"Choose a key of at least 8 characters, or generate one and keep it safe. Without it the backup CANNOT be recovered.",
+"🎲 Generar llave segura":"🎲 Generate a secure key",
+"Las llaves no coinciden":"The keys do not match",
+"Respaldo cifrado guardado":"Encrypted backup saved",
+"La llave debe tener al menos 8 caracteres":"The key needs at least 8 characters",
+"Falta el módulo de cifrado":"Encryption module is missing",
+"No se pudo guardar":"Could not save",
+"Restaurar respaldo":"Restore backup",
+"Llave del respaldo":"Backup key",
+"Esto reemplazará tus datos actuales.":"This will replace your current data.",
+"Datos restaurados":"Data restored",
+"Llave incorrecta o archivo dañado":"Wrong key or damaged file",
+"No se pudo restaurar":"Could not restore",
+"Quitar contraseña":"Remove password",
+"Contraseña actual":"Current password",
+"Contraseña al abrir":"Startup password",
+"Actual":"Current",
+"Nueva (mín. 6)":"New (min. 6)",
+"Repetir":"Repeat",
+"Las contraseñas no coinciden":"Passwords do not match",
+"Listo":"Done",
+"Mínimo 6 caracteres":"At least 6 characters",
+"No disponible":"Not available",
+"Solo disponible en el programa instalado":"Only available in the installed app",
+"No se encontró el desinstalador":"Uninstaller not found",
+"Buscando actualización…":"Checking for updates…",
+"Descargando e instalando… no cierres el programa":"Downloading and installing… do not close the app",
+"✅ Estás al día":"✅ You are up to date",
+"🎉 Hay una versión nueva: ":"🎉 A new version is available: ",
+". Ábrela en ☰ → Actualizaciones":". Open ☰ → Updates",
+"Esta copia no sabe dónde buscar. Instala la versión publicada en GitHub.":"This copy does not know where to look. Install the version published on GitHub.",
+"📡 No hay conexión a internet. Revisa tu Wi-Fi o cable.":"📡 No internet connection. Check your Wi-Fi or cable.",
+"Hay internet, pero no se pudo llegar a GitHub.":"You are online, but GitHub could not be reached.",
+"⏳ La conexión tardó demasiado. Inténtalo de nuevo.":"⏳ The connection took too long. Try again.",
+"GitHub respondió con un error. Inténtalo más tarde.":"GitHub returned an error. Try later.",
+"Todavía no hay ninguna versión publicada.":"No version has been published yet.",
+"No se pudo crear una conexión segura. Revisa la fecha y hora de tu PC.":"Secure connection failed. Check your PC date and time.",
+"La información de la actualización está incompleta o dañada.":"The update information is incomplete or damaged.",
+"⚠️ La descarga no pasó la verificación de seguridad y se canceló.":"⚠️ The download failed the security check and was cancelled.",
+"No se pudo guardar la descarga. Revisa el espacio en disco.":"Could not save the download. Check disk space.",
+"Solo funciona en el programa instalado.":"Only works in the installed app.",
+"Algo falló al actualizar.":"The update failed."};
+let idioma="es";
+const tr=s=>idioma==="en"?(EN[s]??s):s; // "tr" = traducir | translate
 const K=Object.keys(cfg),P3=K.slice(0,3);
 const esPend={metas:x=>x.prog<100,rutinas:x=>x.activa&&!x.hecha,todos:x=>!x.done};
 let data={metas:[],rutinas:[],todos:[],eventos:[]},editing={},boost=null,ultimo=null,pausa=false,tab="metas",bi=0;K.forEach(k=>editing[k]=null);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const iso=()=>{const d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0")};
-const dias=n=>n+(n==1?" día":" días");
+const dias=n=>n+(idioma==="en"?(n==1?" day":" days"):(n==1?" día":" días"));
 const FREQS=["Todos los días","Días específicos","Lunes a viernes","Fines de semana","Intercalado"];
 const REP=["No se repite","Cada semana","Cada mes","Cada año"];
 const NOM=["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"],MES=["ene","feb","mar","abr","may","jun","jul","ago","sep","oct","nov","dic"];
-const freqTxt=r=>r.freq==="Intercalado"?dias(r.on_days)+" sí, "+dias(r.off_days)+" no":r.freq==="Días específicos"?(r.dias||"").split(",").filter(Boolean).map(i=>NOM[i]).join(", "):r.freq;
+const freqTxt=r=>r.freq==="Intercalado"?dias(r.on_days)+(idioma==="en"?" on, ":" sí, ")+dias(r.off_days)+(idioma==="en"?" off":" no"):r.freq==="Días específicos"?(r.dias||"").split(",").filter(Boolean).map(i=>nom()[i]).join(", "):tr(r.freq);
+function nom(){return idioma==="en"?["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]:NOM}
+const mes=i=>(idioma==="en"?["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]:MES)[i];
 const call=async(m,...a)=>{await window.pywebview.api[m](...a);await cargar()};
-const firma={}; // "huella" de los datos que ya están dibujados en cada panel
+const firma={}; // "huella" de los datos que ya están dibujados en cada panel | fingerprint of the data already drawn in each panel
 async function cargar(){const d=await window.pywebview.api.listar();if(!d)return;data=d;
  const cambiados=K.filter(k=>{const f=JSON.stringify(d[k]);if(firma[k]===f)return false;firma[k]=f;return true});
  cambiados.forEach(render);if(cambiados.length){tabsUI();tablero()}}
 
-function cuenta(e){const n=e.faltan;if(e.pasado)return["Ya pasó",""];if(n===0)return["Hoy","hoy"];if(n===1)return["Mañana","pronto"];
+function cuenta(e){const n=e.faltan;if(e.pasado)return[tr("Ya pasó"),""];if(n===0)return[tr("Hoy"),"hoy"];if(n===1)return[tr("Mañana"),"pronto"];
+ if(idioma==="en"){const w=Math.floor(n/7),r=n%7;return n<7?["In "+n+" days","pronto"]:["In "+w+(w==1?" week":" weeks")+(r?" and "+r+" d":""),""]}
  if(n<7)return["En "+n+" días","pronto"];const w=Math.floor(n/7),r=n%7;return["En "+w+(w==1?" semana":" semanas")+(r?" y "+r+" d":""),""]}
 
-// orden visual: pendientes por prioridad (con el impulso temporal), luego lo hecho/en descanso
+// orden visual: pendientes por prioridad (con el impulso temporal), luego lo hecho/en descanso | display order: pending by priority (plus temporary boost), then done/resting
 function lista(k){
  if(k==="eventos")return data[k];
  const P=esPend[k],l=data[k],pend=l.filter(P),rest=l.filter(x=>!P(x)).sort((a,b)=>(a.activa===false)-(b.activa===false));
  l.forEach(x=>x._b=0);
  if(boost&&boost.k===k){const b=boost,idx=pend.findIndex(x=>x.id===b.id),p=(Date.now()-b.t0)/b.dur;
   if(idx<0||p>=1)boost=null;
-  else{const[it]=pend.splice(idx,1);pend.splice(Math.round(idx*p),0,it);it._b=1-p;it._m=b.msg}}
+  else{const[it]=pend.splice(idx,1);pend.splice(Math.round(idx*p),0,it);it._b=1-p;it._m=tr(b.msg)}}
  return pend.concat(rest)}
 
 setInterval(()=>{const b=boost;if(!b||pausa||editing[b.k])return;
@@ -868,44 +1060,44 @@ setInterval(()=>{const b=boost;if(!b||pausa||editing[b.k])return;
  const it=l.find(x=>x.id===b.id),li=lis.find(x=>x.dataset.id==b.id);if(it&&li)li.style.setProperty("--b",it._b)},10000);
 
 function formHTML(k,it){it=it||{};const n=data[k].length;let x="";
- const pr=P3.includes(k)?`<label class="sub">Prioridad (1 = la más alta)<input type="number" name="prio" min="1" max="${it.id?n:n+1}" value="${it.prio||n+1}"></label>`:"";
- if(k==="metas")x=`<label class="sub">Progreso: <span class="pv">${it.prog||0}</span>%<input type="range" name="prog" min="0" max="100" step="1" value="${it.prog||0}"></label>`;
+ const pr=P3.includes(k)?`<label class="sub">${tr("Prioridad (1 = la más alta)")}<input type="number" name="prio" min="1" max="${it.id?n:n+1}" value="${it.prio||n+1}"></label>`:"";
+ if(k==="metas")x=`<label class="sub">${tr("Progreso")}: <span class="pv">${it.prog||0}</span>%<input type="range" name="prog" min="0" max="100" step="1" value="${it.prog||0}"></label>`;
  if(k==="rutinas"){const f=it.freq||FREQS[0];
-  x=`<select name="freq" aria-label="Frecuencia">${FREQS.map(o=>`<option${f===o?" selected":""}>${o}</option>`).join("")}</select>
-  <div class="dsem" style="display:${f==="Días específicos"?"block":"none"}"><div class="row">${["L","M","X","J","V","S","D"].map((c,i)=>`<label class="dchip"><input type="checkbox" name="dias" value="${i}" aria-label="${NOM[i]}" ${(it.dias||"").split(",").includes(String(i))?"checked":""}><span>${c}</span></label>`).join("")}</div><div class="sub err" hidden>Elige al menos un día</div></div>
+  x=`<select name="freq" aria-label="${tr("Frecuencia")}">${FREQS.map(o=>`<option value="${o}"${f===o?" selected":""}>${tr(o)}</option>`).join("")}</select>
+  <div class="dsem" style="display:${f==="Días específicos"?"block":"none"}"><div class="row">${(idioma==="en"?["M","T","W","T","F","S","S"]:["L","M","X","J","V","S","D"]).map((c,i)=>`<label class="dchip"><input type="checkbox" name="dias" value="${i}" aria-label="${nom()[i]}" ${(it.dias||"").split(",").includes(String(i))?"checked":""}><span>${c}</span></label>`).join("")}</div><div class="sub err" hidden>${tr("Elige al menos un día")}</div></div>
   <div class="inter" style="display:${f==="Intercalado"?"block":"none"}"><div class="row">
-  <label class="sub">Días sí<input type="number" name="on_days" min="1" max="30" value="${it.on_days||1}"></label>
-  <label class="sub">Días no<input type="number" name="off_days" min="1" max="30" value="${it.off_days||1}"></label></div>
-  <label class="sub">Primer día activo<input type="date" name="start" value="${it.start||iso()}"></label></div>`}
- if(k==="eventos")x=`<div class="row"><label class="sub">Fecha<input type="date" name="fecha" required value="${it.fecha||iso()}"></label><label class="sub">Hora<input type="time" name="hora" value="${it.hora||""}"></label></div>
-  <input type="text" name="lugar" maxlength="80" placeholder="Lugar (opcional)" value="${esc(it.lugar||"")}">
-  <input type="text" name="notas" maxlength="160" placeholder="Notas (opcional)" value="${esc(it.notas||"")}">
-  <select name="repite" aria-label="Repetir">${REP.map(o=>`<option${it.repite===o?" selected":""}>${o}</option>`).join("")}</select>`;
- return `<form class="ed" data-k="${k}" data-id="${it.id||""}"><input type="text" name="text" maxlength="120" required placeholder="${k==="eventos"?"¿Qué evento es?":"Escribe aquí…"}" value="${esc(it.text||"")}">${pr}${x}<div class="row"><button class="btn" type="submit">Guardar</button><button class="btn g" type="button" data-act="cancel">Cancelar</button></div></form>`}
+  <label class="sub">${tr("Días sí")}<input type="number" name="on_days" min="1" max="30" value="${it.on_days||1}"></label>
+  <label class="sub">${tr("Días no")}<input type="number" name="off_days" min="1" max="30" value="${it.off_days||1}"></label></div>
+  <label class="sub">${tr("Primer día activo")}<input type="date" name="start" value="${it.start||iso()}"></label></div>`}
+ if(k==="eventos")x=`<div class="row"><label class="sub">${tr("Fecha")}<input type="date" name="fecha" required value="${it.fecha||iso()}"></label><label class="sub">${tr("Hora")}<input type="time" name="hora" value="${it.hora||""}"></label></div>
+  <input type="text" name="lugar" maxlength="80" placeholder="${tr("Lugar (opcional)")}" value="${esc(it.lugar||"")}">
+  <input type="text" name="notas" maxlength="160" placeholder="${tr("Notas (opcional)")}" value="${esc(it.notas||"")}">
+  <select name="repite" aria-label="${tr("Repetir")}">${REP.map(o=>`<option value="${o}"${it.repite===o?" selected":""}>${tr(o)}</option>`).join("")}</select>`;
+ return `<form class="ed" data-k="${k}" data-id="${it.id||""}"><input type="text" name="text" maxlength="120" required placeholder="${tr(k==="eventos"?"¿Qué evento es?":"Escribe aquí…")}" value="${esc(it.text||"")}">${pr}${x}<div class="row"><button class="btn" type="submit">${tr("Guardar")}</button><button class="btn g" type="button" data-act="cancel">${tr("Cancelar")}</button></div></form>`}
 
-const acts=(it,m=true)=>`<div class="acts">${m?`<button class="ib" data-act="up" data-id="${it.id}" aria-label="Subir prioridad" title="Más prioridad">▲</button><button class="ib" data-act="down" data-id="${it.id}" aria-label="Bajar prioridad" title="Menos prioridad">▼</button>`:""}<button class="ib" data-act="edit" data-id="${it.id}" aria-label="Editar">✏️</button><button class="ib" data-act="del" data-id="${it.id}" aria-label="Borrar">🗑️</button></div>`;
-const rk=it=>`<span class="rk" title="Posición de prioridad">#${it.prio}</span>`;
+const acts=(it,m=true)=>`<div class="acts">${m?`<button class="ib" data-act="up" data-id="${it.id}" aria-label="${tr("Subir prioridad")}" title="${tr("Más prioridad")}">▲</button><button class="ib" data-act="down" data-id="${it.id}" aria-label="${tr("Bajar prioridad")}" title="${tr("Menos prioridad")}">▼</button>`:""}<button class="ib" data-act="edit" data-id="${it.id}" aria-label="${tr("Editar")}">✏️</button><button class="ib" data-act="del" data-id="${it.id}" aria-label="${tr("Borrar")}">🗑️</button></div>`;
+const rk=it=>`<span class="rk" title="${tr("Posición de prioridad")}">#${it.prio}</span>`;
 
 function itemHTML(k,it){
  if(editing[k]===it.id)return `<li class="item" data-id="${it.id}">${formHTML(k,it)}</li>`;
  const at=`data-id="${it.id}" style="--b:${it._b||0}" data-m="${esc(it._m||"")}"`,bs=it._b>0?" bst":"";
- if(k==="metas")return `<li class="item${bs}${it.prog>=100?" done":""}" ${at}><div class="top">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div></div></div><div class="pg"><button class="ib" data-act="prog" data-d="-1" data-id="${it.id}" aria-label="Restar 1%">−</button><div class="bar"><i style="width:${it.prog}%"></i></div><button class="ib" data-act="prog" data-d="1" data-id="${it.id}" aria-label="Sumar 1%">+</button><b>${it.prog}%</b></div>${acts(it)}</li>`;
- if(k==="rutinas")return `<li class="item${bs}${it.hecha?" done":""}${it.activa?"":" off"}" ${at}><div class="top"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${it.hecha?"checked":""} ${it.activa?"":"disabled"} aria-label="Hecha">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${esc(freqTxt(it))}${it.activa?"":" · descansa"}${it.streak?" · racha "+it.streak:""}</div></div></div>${acts(it)}</li>`;
- if(k==="todos")return `<li class="item${bs}${it.done?" done":""}" ${at}><div class="top"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${it.done?"checked":""} aria-label="Completada">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div></div></div>${acts(it)}</li>`;
+ if(k==="metas")return `<li class="item${bs}${it.prog>=100?" done":""}" ${at}><div class="top">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div></div></div><div class="pg"><button class="ib" data-act="prog" data-d="-1" data-id="${it.id}" aria-label="${tr("Restar 1%")}">−</button><div class="bar"><i style="width:${it.prog}%"></i></div><button class="ib" data-act="prog" data-d="1" data-id="${it.id}" aria-label="${tr("Sumar 1%")}">+</button><b>${it.prog}%</b></div>${acts(it)}</li>`;
+ if(k==="rutinas")return `<li class="item${bs}${it.hecha?" done":""}${it.activa?"":" off"}" ${at}><div class="top"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${it.hecha?"checked":""} ${it.activa?"":"disabled"} aria-label="${tr("Hecha")}">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${esc(freqTxt(it))}${it.activa?"":" · "+tr("descansa")}${it.streak?" · "+tr("racha")+" "+it.streak:""}</div></div></div>${acts(it)}</li>`;
+ if(k==="todos")return `<li class="item${bs}${it.done?" done":""}" ${at}><div class="top"><input class="chk" type="checkbox" data-act="toggle" data-id="${it.id}" ${it.done?"checked":""} aria-label="${tr("Completada")}">${rk(it)}<div class="body"><div class="t">${esc(it.text)}</div></div></div>${acts(it)}</li>`;
  const[c,cl]=cuenta(it),[y,m,d]=it.prox.split("-");
- return `<li class="item${it.pasado?" off":""}" data-id="${it.id}"><div class="top"><div class="cal"><b>${+d}</b><span>${MES[m-1]}</span></div><div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${[esc(it.hora),it.lugar?"📍 "+esc(it.lugar):"",it.repite!==REP[0]?"↻ "+esc(it.repite):""].filter(Boolean).join(" · ")}</div>${it.notas?`<div class="sub">${esc(it.notas)}</div>`:""}<span class="cd ${cl}">${c}</span></div></div>${acts(it,false)}</li>`}
+ return `<li class="item${it.pasado?" off":""}" data-id="${it.id}"><div class="top"><div class="cal"><b>${+d}</b><span>${mes(m-1)}</span></div><div class="body"><div class="t">${esc(it.text)}</div><div class="sub">${[esc(it.hora),it.lugar?"📍 "+esc(it.lugar):"",it.repite!==REP[0]?"↻ "+esc(tr(it.repite)):""].filter(Boolean).join(" · ")}</div>${it.notas?`<div class="sub">${esc(it.notas)}</div>`:""}<span class="cd ${cl}">${c}</span></div></div>${acts(it,false)}</li>`}
 
 function render(k){
  const el=document.getElementById(k),c=cfg[k],l=lista(k),old={};
- const larga=l.length>40; // con muchos elementos se omite la animación de reacomodo
+ const larga=l.length>40; // con muchos elementos se omite la animación de reacomodo | skip the reorder animation on long lists
  if(!larga)el.querySelectorAll("li[data-id]").forEach(li=>old[li.dataset.id]=li.getBoundingClientRect().top);
  const sc=(el.querySelector(".list")||{}).scrollTop||0;
- let h=`<div class="ph"><span class="ic">${c.icon}</span><h2>${c.title}</h2><button class="add" data-act="new" aria-label="Añadir a ${c.title}">+</button></div><ul class="list">`;
+ let h=`<div class="ph"><span class="ic">${c.icon}</span><h2>${tr(c.title)}</h2><button class="add" data-act="new" aria-label="${tr("Añadir")}: ${tr(c.title)}">+</button></div><ul class="list">`;
  if(editing[k]==="new")h+=`<li class="item">${formHTML(k)}</li>`;
  h+=l.map(i=>itemHTML(k,i)).join("");
  h+="</ul>";
- if(k==="todos"&&l.some(t=>t.done))h+=`<div class="foot"><button class="btn g" data-act="clear">Borrar completadas</button></div>`;
- if(k==="eventos"&&l.some(t=>t.pasado))h+=`<div class="foot"><button class="btn g" data-act="clearev">Borrar pasados</button></div>`;
+ if(k==="todos"&&l.some(t=>t.done))h+=`<div class="foot"><button class="btn g" data-act="clear">${tr("Borrar completadas")}</button></div>`;
+ if(k==="eventos"&&l.some(t=>t.pasado))h+=`<div class="foot"><button class="btn g" data-act="clearev">${tr("Borrar pasados")}</button></div>`;
  const fa=editing[k]!=null&&el.querySelector("form");let g=null;
  if(fa)g={id:fa.dataset.id,v:[...fa.elements].map(x=>x.type==="checkbox"?x.checked:x.value),foco:[...fa.elements].indexOf(document.activeElement)};
  el.innerHTML=h;
@@ -913,7 +1105,7 @@ function render(k){
  ul.querySelectorAll("li[data-id]").forEach(li=>{const o=old[li.dataset.id];if(o==null||!li.animate)return;
   const dy=o-li.getBoundingClientRect().top;if(Math.abs(dy)>1)li.animate([{transform:`translateY(${dy}px)`},{transform:"none"}],{duration:700,easing:"cubic-bezier(.2,.8,.2,1)"})});
  const fn=editing[k]!=null&&el.querySelector("form");
- if(fn&&g&&fn.dataset.id===g.id){ // devolver lo escrito al formulario
+ if(fn&&g&&fn.dataset.id===g.id){ // devolver lo escrito al formulario | restore what was being typed
   [...fn.elements].forEach((x,i)=>{if(x.type==="checkbox")x.checked=g.v[i];else if(x.tagName!=="BUTTON")x.value=g.v[i];if(x.name==="freq"||x.name==="prog")x.dispatchEvent(new Event(x.name==="freq"?"change":"input",{bubbles:true}))});
   if(g.foco>=0)fn.elements[g.foco].focus()}
  else if(fn)fn.elements[0].focus()}
@@ -926,14 +1118,14 @@ document.addEventListener("click",async e=>{
  else if(a==="cancel"){editing[k]=null;render(k)}
  else if(a==="edit"){editing[k]=id;render(k)}
  else if(a==="del"){
-  if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent="¿Borrar?";setTimeout(()=>{b.dataset.sure="0";b.textContent="🗑️"},2500);return}
+  if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent=tr("¿Borrar?");setTimeout(()=>{b.dataset.sure="0";b.textContent="🗑️"},2500);return}
   await call("borrar",k,id)}
  else if(a==="toggle")await call("alternar",k,id);
  else if(a==="prog")await call("ajustar",id,+b.dataset.d*(e.shiftKey?10:1));
  else if(a==="up"||a==="down"){const it=data[k].find(x=>x.id===id),P=esPend[k],g=data[k].filter(x=>P(x)===P(it)),j=g.indexOf(it)+(a==="up"?-1:1);if(g[j])await call("colocar",k,id,g[j].prio)}
  else if(a==="clear")await call("limpiar");
  else if(a==="clearev")await call("limpiar_eventos")});
-let enviando=false; // evita guardar dos veces con doble clic
+let enviando=false; // evita guardar dos veces con doble clic | prevents double saving on double click
 document.addEventListener("submit",async e=>{e.preventDefault();if(e.target.id==="lkf"||!e.target.dataset.k||enviando)return;
  const f=e.target,k=f.dataset.k,fd=new FormData(f),o=Object.fromEntries(fd);o.dias=fd.getAll("dias").join(",");
  if(!o.text.trim()){msg("Escribe algo antes de guardar");return}
@@ -943,12 +1135,12 @@ document.addEventListener("submit",async e=>{e.preventDefault();if(e.target.id==
 document.addEventListener("input",e=>{if(e.target.name==="prog")e.target.parentElement.querySelector(".pv").textContent=e.target.value});
 document.addEventListener("change",e=>{if(e.target.name==="freq"){const f=e.target.closest("form"),v=e.target.value;f.querySelector(".inter").style.display=v==="Intercalado"?"block":"none";f.querySelector(".dsem").style.display=v==="Días específicos"?"block":"none"}});
 document.addEventListener("keydown",e=>{if(e.key!=="Escape")return;
- if(!$("dlg").hidden){$("dlg").querySelector("[data-x]").click();return} // primero el diálogo
- if(!$("pers").hidden){$("pers").hidden=true;return} // luego el menú
+ if(!$("dlg").hidden){$("dlg").querySelector("[data-x]").click();return} // primero el diálogo | dialog first
+ if(!$("pers").hidden){$("pers").hidden=true;return} // luego el menú | then the menu
  K.forEach(k=>editing[k]=null);renderAll()});
 
 const $=id=>document.getElementById(id);
-const MSG={ // un mensaje claro para cada tipo de problema
+const MSG={ // un mensaje claro para cada tipo de problema | a clear message for each problem
  sin_url:"Esta copia no sabe dónde buscar. Instala la versión publicada en GitHub.",
  sin_internet:"📡 No hay conexión a internet. Revisa tu Wi-Fi o cable.",
  sin_github:"Hay internet, pero no se pudo llegar a GitHub.",
@@ -965,8 +1157,8 @@ async function upd(silencioso){if(ocupado)return;
  if(!silencioso){ocupado="Buscando actualización…";persUI()}
  let r;try{r=await window.pywebview.api.buscar_actualizacion()}catch(e){r={estado:"error"}}
  ocupado="";updNueva=r.estado==="nueva";
- updTxt=r.estado==="al_dia"?"✅ Estás al día":updNueva?"🎉 Hay una versión nueva: "+r.version:(MSG[r.estado]||MSG.error);
- if(updNueva)msg(updTxt+". Ábrela en ☰ → Actualizaciones");if(!$("pers").hidden)persUI()}
+ updTxt=r.estado==="al_dia"?"✅ Estás al día":updNueva?tr("🎉 Hay una versión nueva: ")+r.version:(MSG[r.estado]||MSG.error);
+ if(updNueva)msg(tr(updTxt)+tr(". Ábrela en ☰ → Actualizaciones"));if(!$("pers").hidden)persUI()}
 async function instalarUpd(){if(ocupado)return;ocupado="Descargando e instalando… no cierres el programa";persUI();
  let x;try{x=await window.pywebview.api.actualizar()}catch(e){x={estado:"error"}}
  ocupado="";if(x&&x.estado!=="ok"){updTxt=MSG[x.estado]||MSG.error;persUI()}}
@@ -978,7 +1170,7 @@ async function restaurar(){const v=await pedir("Restaurar respaldo",[["k","Llave
  if(!v)return;const r=await window.pywebview.api.restaurar(v.k);
  msg({ok:"Datos restaurados",clave:"Llave incorrecta o archivo dañado",sin_cripto:"Falta el módulo de cifrado",error:"No se pudo restaurar"}[r&&r.estado]||"");
  if(r&&r.estado==="ok"){await cfgInit();await cargar();await cargarFondo()}};
-// ---- sorpresas aleatorias (como la música de Minecraft) ----
+// ---- sorpresas aleatorias (como la música de Minecraft) ---- | random surprises (like Minecraft music)
 const FRASES=["✨ ¿Y si empiezas por esto?","🎲 Quizá hoy toca esto","🌙 Un empujoncito: mira esto","⭐ Coincidencia: esto te esperaba","🍀 Prueba con esto ahora"];
 const rnd=(a,b)=>a+Math.random()*(b-a);
 function sorpresa(){
@@ -994,11 +1186,11 @@ function programar(){setTimeout(()=>{if(!pausa)sorpresa();programar()},rnd(ESPER
 function pausar(v){pausa=v;if(v)window.pywebview.api.bloqueo_estado().then(e=>{if(e.bloqueada)entrar()});else entrar()}
 document.addEventListener("visibilitychange",()=>pausar(document.hidden));
 
-// ---- ficheros (pantalla pequeña) y tablero tipo aeropuerto ----
+// ---- ficheros (pantalla pequeña) y tablero tipo aeropuerto ---- | tabs (small screen) and airport-style board
 const compacto=()=>matchMedia("(max-width:700px)").matches;
 const ETQ={metas:"Metas",rutinas:"Rutinas",todos:"Cosas por hacer",eventos:"Eventos"};
 function tabsUI(){
- $("tabs").innerHTML=K.map(k=>`<button class="tab${k===tab?" on":""}${boost&&boost.k===k&&k!==tab?" dot":""}" data-tab="${k}">${ETQ[k]}</button>`).join("");
+ $("tabs").innerHTML=K.map(k=>`<button class="tab${k===tab?" on":""}${boost&&boost.k===k&&k!==tab?" dot":""}" data-tab="${k}">${tr(ETQ[k])}</button>`).join("");
  K.forEach(k=>$(k).classList.toggle("act",k===tab))}
 $("tabs").onclick=e=>{const b=e.target.closest("[data-tab]");if(b){tab=b.dataset.tab;bi=0;tabsUI();tablero(true)}};
 matchMedia("(max-width:700px)").addEventListener("change",()=>tablero(true));
@@ -1006,24 +1198,24 @@ function estado(k,it){
  if(k==="metas")return [it.prog+"%",it.prog>=100?"ok":""];
  if(k==="rutinas")return it.hecha?["✓ Hecha","ok"]:it.activa?["Te toca","go"]:["Descanso","mut"];
  if(k==="todos"){if(it.done)return ["✓ Lista","ok"];
-  const i=data.todos.filter(x=>!x.done).findIndex(x=>x.id===it.id); // lugar entre las pendientes
+  const i=data.todos.filter(x=>!x.done).findIndex(x=>x.id===it.id); // lugar entre las pendientes | position among pending items
   return i===0?["Empieza aquí","go"]:i===1?["Después",""]:["Más tarde","mut"]}
- return it.pasado?["✓ Pasó","ok"]:it.faltan===0?["Hoy","go"]:it.faltan===1?["Mañana",""]:["En "+it.faltan+" días",""]}
-let pasada=0; // cuánto tarda en recorrerse el texto más largo (milisegundos)
+ return it.pasado?["✓ Pasó","ok"]:it.faltan===0?["Hoy","go"]:it.faltan===1?["Mañana",""]:[idioma==="en"?"In "+it.faltan+" days":"En "+it.faltan+" días",""]}
+let pasada=0; // cuánto tarda en recorrerse el texto más largo (milisegundos) | time to scroll the longest text (ms)
 function cinta(el){let max=0;el.querySelectorAll(".fr i").forEach(t=>{
   const sobra=t.offsetWidth-t.parentElement.clientWidth;if(sobra<=0)return;
-  const ms=3000+sobra*25,pausaFin=1500/ms;max=Math.max(max,ms); // se detiene 1.5 s al inicio y al final
+  const ms=3000+sobra*25,pausaFin=1500/ms;max=Math.max(max,ms); // se detiene 1.5 s al inicio y al final | pauses 1.5 s at both ends
   t.animate([{transform:"translateX(0)"},{transform:"translateX(0)",offset:pausaFin},{transform:`translateX(${-sobra}px)`,offset:1-pausaFin},{transform:`translateX(${-sobra}px)`}],{duration:ms,iterations:Infinity})});
  return max}
 let tRes;window.addEventListener("resize",()=>{clearTimeout(tRes);tRes=setTimeout(()=>tablero(),200)});
 function tablero(anim){
  const el=$("tablero");if(!compacto()||pausa){el.innerHTML="";return}
  const l=lista(tab),n=l.length;
- el.innerHTML=Array.from({length:4},(_,j)=>{if(j>=n)return `<div class="fr"></div>`;const it=l[(bi+j)%n],[s,c]=estado(tab,it);return `<div class="fr"><b class="${c}">${s}</b><span><i>${esc(it.text)}</i></span></div>`}).join("");pasada=cinta(el);
+ el.innerHTML=Array.from({length:4},(_,j)=>{if(j>=n)return `<div class="fr"></div>`;const it=l[(bi+j)%n],[s,c]=estado(tab,it);return `<div class="fr"><b class="${c}">${tr(s)}</b><span><i>${esc(it.text)}</i></span></div>`}).join("");pasada=cinta(el);
  if(anim)[...el.children].forEach((f,j)=>f.animate([{transform:"rotateX(-90deg)",opacity:0},{transform:"none",opacity:1}],{duration:380,delay:j*90,easing:"ease-out",fill:"backwards"}))}
 function tickTablero(){setTimeout(()=>{if(!pausa&&compacto()&&data[tab].length>4){bi=(bi+1+Math.floor(Math.random()*2))%data[tab].length;tablero(true)}tickTablero()},Math.max(rnd(3000,6000),pasada))}
 
-// ---- personalización ----
+// ---- personalización ---- | customization
 const TEMAS={
  noche:{bg1:"#0d1033",bg2:"#3a2272",panel:"#141232",pa:78,line:"#8b6cff",txt:"#eceaff",acc:"#8b6cff",nav:"#1b1748",win:"#0d1033",rad:26,fs:100,decor:true},
  bosque:{bg1:"#07200f",bg2:"#1d4d2b",panel:"#0c2616",pa:80,line:"#4cc38a",txt:"#e8fff0",acc:"#2fa86b",nav:"#0f3320",win:"#07200f",rad:22,fs:100,decor:true},
@@ -1040,20 +1232,20 @@ function aplicar(t){const s=document.documentElement.style,v=(k,x)=>s.setPropert
  v("--bg1",t.bg1);v("--bg2",t.bg2);v("--panel",hexA(t.panel,t.pa/100));v("--ps",t.panel);v("--line",t.line);v("--txt",t.txt);v("--acc",t.acc);v("--nav",t.nav);v("--rad",t.rad+"px");v("--fs",t.fs/100);
  if(t.decor)s.removeProperty("--stars");else v("--stars","none");aplicarFondo()}
 async function guardarTema(){const a=window.pywebview.api;await a.guardar_config(JSON.stringify(tema),cerrarBandeja);a.ventana_color(tema.win,tema.txt)}
-const campoHTML=([k,l,t,a,b])=>`<label class="pf"><span>${l}</span>${t==="check"?`<input type="checkbox" data-c="${k}" ${tema[k]?"checked":""}>`:t==="select"?`<select data-c="${k}">${Object.entries(MODOS).map(([v,n])=>`<option value="${v}"${tema[k]===v?" selected":""}>${n}</option>`).join("")}</select>`:`<input type="${t}" data-c="${k}" value="${tema[k]}" ${t==="range"?`min="${a}" max="${b}"`:""}>`}</label>`;
+const campoHTML=([k,l,t,a,b])=>`<label class="pf"><span>${tr(l)}</span>${t==="check"?`<input type="checkbox" data-c="${k}" ${tema[k]?"checked":""}>`:t==="select"?`<select data-c="${k}">${Object.entries(MODOS).map(([v,n])=>`<option value="${v}"${tema[k]===v?" selected":""}>${tr(n)}</option>`).join("")}</select>`:`<input type="${t}" data-c="${k}" value="${tema[k]}" ${t==="range"?`min="${a}" max="${b}"`:""}>`}</label>`;
 const SECS={apariencia:"🎨 Apariencia",fondo:"🖼️ Fondo",seguridad:"🔒 Seguridad",respaldo:"💾 Respaldo",general:"⚙️ General",actualizaciones:"🔄 Actualizaciones"};
 let sec="apariencia",updTxt="",updNueva=false;
-const btn=(a,t,c="g")=>`<button class="btn ${c}" ${a}>${t}</button>`;
-function cuerpo(){ // contenido de la sección abierta del menú
+const btn=(a,t,c="g")=>`<button class="btn ${c}" ${a}>${tr(t)}</button>`;
+function cuerpo(){ // contenido de la sección abierta del menú | content of the open menu section
  if(sec==="apariencia")return `<div class="row">${Object.keys(TEMAS).map(n=>btn(`data-pre="${n}"`,{noche:"Noche",bosque:"Bosque",atardecer:"Atardecer",oceano:"Océano",carbon:"Carbón"}[n])).join("")}</div>${CAMPOS.map(campoHTML).join("")}<div class="row">${btn('data-pre="reset"',"Restablecer")}</div>`;
  if(sec==="fondo")return `<div class="row">${btn('data-fb="elegir"',"Elegir imagen…")}${fondoURL?btn('data-fb="quitar"',"Quitar"):""}</div>${fondoURL?CFONDO.map(campoHTML).join(""):""}`;
- if(sec==="seguridad")return `<p class="sub">Contraseña para abrir el programa.</p><div class="row">${bloqueoActivo?btn('data-seg="cambiar"',"Cambiar contraseña")+btn('data-seg="quitar"',"Quitar"):btn('data-seg="poner"',"Poner contraseña")}</div>`;
- if(sec==="respaldo")return `<p class="sub">Guarda o recupera todos tus datos en un archivo cifrado (.moorg).</p><div class="row">${btn('data-acc="respaldar"',"Respaldar")}${btn('data-acc="restaurar"',"Restaurar")}</div>`;
- if(sec==="general")return `${hayBandeja?`<label class="pf"><span>Al cerrar con la X</span><select id="cb"><option value="0">Salir del programa</option><option value="1"${cerrarBandeja?" selected":""}>Seguir en la bandeja</option></select></label>`:""}<p class="sub">Minimizar deja el programa en la barra de tareas.</p>${instalado?`<div class="row">${btn('data-mant="desinstalar"',"Desinstalar Mi Organizador")}</div>`:""}`;
- if(ocupado)return `<div class="giro" role="status" aria-label="Espera"></div><p class="sub" style="text-align:center">${ocupado}</p>`;
- return `<p class="sub">Versión instalada: ${verActual}</p><p>${updTxt||"Aún no se ha comprobado."}</p><div class="row">${updNueva?btn('data-acc="instalar"',"Actualizar ahora",""):btn('data-acc="buscar"',"Buscar actualizaciones")}</div>`}
+ if(sec==="seguridad")return `<p class="sub">${tr("Contraseña para abrir el programa.")}</p><div class="row">${bloqueoActivo?btn('data-seg="cambiar"',"Cambiar contraseña")+btn('data-seg="quitar"',"Quitar"):btn('data-seg="poner"',"Poner contraseña")}</div>`;
+ if(sec==="respaldo")return `<p class="sub">${tr("Guarda o recupera todos tus datos en un archivo cifrado (.moorg).")}</p><div class="row">${btn('data-acc="respaldar"',"Respaldar")}${btn('data-acc="restaurar"',"Restaurar")}</div>`;
+ if(sec==="general")return `<label class="pf"><span>Idioma | Language</span><select id="idm"><option value="es">Español</option><option value="en"${idioma==="en"?" selected":""}>English</option></select></label>${hayBandeja?`<label class="pf"><span>${tr("Al cerrar con la X")}</span><select id="cb"><option value="0">${tr("Salir del programa")}</option><option value="1"${cerrarBandeja?" selected":""}>${tr("Seguir en la bandeja")}</option></select></label>`:""}<p class="sub">${tr("Minimizar deja el programa en la barra de tareas.")}</p>${instalado?`<div class="row">${btn('data-mant="desinstalar"',"Desinstalar Mi Organizador")}</div>`:""}`;
+ if(ocupado)return `<div class="giro" role="status" aria-label="Espera"></div><p class="sub" style="text-align:center">${tr(ocupado)}</p>`;
+ return `<p class="sub">${tr("Versión instalada: ")}${verActual}</p><p>${tr(updTxt||"Aún no se ha comprobado.")}</p><div class="row">${updNueva?btn('data-acc="instalar"',"Actualizar ahora",""):btn('data-acc="buscar"',"Buscar actualizaciones")}</div>`}
 let secAnterior="";
-function persUI(){const c0=$("pers").querySelector(".cont"),y=c0&&secAnterior===sec?c0.scrollTop:0;secAnterior=sec;$("pers").innerHTML=`<div class="card menu" role="dialog" aria-label="Menú"><nav>${Object.entries(SECS).map(([k,n])=>`<button class="mi${k===sec?" on":""}" data-sec="${k}">${n}</button>`).join("")}</nav><section><h3>${SECS[sec]}</h3><div class="cont">${cuerpo()}</div><div class="fin">${btn('id="pcl"',"Cerrar","")}</div></section></div>`;$("pers").querySelector(".cont").scrollTop=y}
+function persUI(){const c0=$("pers").querySelector(".cont"),y=c0&&secAnterior===sec?c0.scrollTop:0;secAnterior=sec;$("pers").innerHTML=`<div class="card menu" role="dialog" aria-label="Menú"><nav>${Object.entries(SECS).map(([k,n])=>`<button class="mi${k===sec?" on":""}" data-sec="${k}">${tr(n)}</button>`).join("")}</nav><section><h3>${tr(SECS[sec])}</h3><div class="cont">${cuerpo()}</div><div class="fin">${btn('id="pcl"',"Cerrar","")}</div></section></div>`;$("pers").querySelector(".cont").scrollTop=y}
 $("pers").addEventListener("input",e=>{const k=e.target.dataset.c;if(!k)return;const t=e.target.type;tema[k]=t==="checkbox"?e.target.checked:t==="range"?+e.target.value:e.target.value;aplicar(tema)});
 $("pers").addEventListener("change",e=>{if(e.target.id==="cb")cerrarBandeja=e.target.value==="1";guardarTema()});
 $("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.pywebview.api;
@@ -1062,16 +1254,16 @@ $("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.p
  else if(d.pre){tema=d.pre==="reset"?{...TEMAS.noche,...BG0}:{...TEMAS[d.pre],...pickB(tema)};aplicar(tema);persUI();guardarTema()}
  else if(d.fb==="elegir"){const r=await a.elegir_fondo();if(r&&r.estado==="ok"){fondoURL=r.url;aplicar(tema);persUI()}else msg({grande:"La imagen es demasiado grande",error:"No se pudo leer la imagen"}[r&&r.estado]||"")}
  else if(d.fb==="quitar"){await a.quitar_fondo();fondoURL="";aplicar(tema);persUI()}
- else if(d.mant){const b=e.target;if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent="¿Seguro? Pulsa otra vez";setTimeout(()=>{b.dataset.sure="0";b.textContent="Desinstalar Mi Organizador"},3000);return}
+ else if(d.mant){const b=e.target;if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent=tr("¿Seguro? Pulsa otra vez");setTimeout(()=>{b.dataset.sure="0";b.textContent=tr("Desinstalar Mi Organizador")},3000);return}
   const r=await a.desinstalar();msg({no_instalado:"Solo disponible en el programa instalado",sin_desinstalador:"No se encontró el desinstalador"}[r&&r.estado]||"")}
  else if(d.seg)await seguridad(d.seg);
  else if(e.target.id==="pers"||e.target.id==="pcl")$("pers").hidden=true});
 $("menu").onclick=()=>{persUI();$("pers").hidden=false};
-async function cfgInit(){const c=await window.pywebview.api.config();bloqueoActivo=(await window.pywebview.api.bloqueo_estado()).activo;tema={...TEMAS.noche,...BG0,...c.tema};cerrarBandeja=c.cerrar_bandeja;hayBandeja=c.bandeja;instalado=c.instalado;verActual=c.version;aplicar(tema)}
+async function cfgInit(){const c=await window.pywebview.api.config();bloqueoActivo=(await window.pywebview.api.bloqueo_estado()).activo;tema={...TEMAS.noche,...BG0,...c.tema};cerrarBandeja=c.cerrar_bandeja;hayBandeja=c.bandeja;instalado=c.instalado;verActual=c.version;idioma=c.idioma;textosFijos();aplicar(tema)}
 let tAviso;
-const msg=t=>{if(!t)return;const a=$("aviso");a.textContent=t;a.classList.add("ver");clearTimeout(tAviso);tAviso=setTimeout(()=>a.classList.remove("ver"),4000)};
+const msg=t=>{if(!t)return;const a=$("aviso");a.textContent=tr(t);a.classList.add("ver");clearTimeout(tAviso);tAviso=setTimeout(()=>a.classList.remove("ver"),4000)};
 window.addEventListener("unhandledrejection",()=>msg("Algo falló. Inténtalo de nuevo."));
-let diaCargado=iso(); // si cambia el día con el programa abierto, se recargan las rutinas
+let diaCargado=iso(); // si cambia el día con el programa abierto, se recargan las rutinas | reload routines if the date changes while open
 setInterval(()=>{if(iso()!==diaCargado&&!pausa){diaCargado=iso();cargar()}},60000);
 function aplicarFondo(){const f=$("fondo"),t=tema,st=f.style;
  if(!fondoURL){st.display="none";if(fondoAp){st.backgroundImage="none";fondoAp=""}return}
@@ -1087,9 +1279,9 @@ async function cargarFondo(){fondoURL=(await window.pywebview.api.fondo())||"";a
 async function entrar(){const e=await window.pywebview.api.bloqueo_estado();bloqueoActivo=e.activo;$("lock").hidden=!e.bloqueada;
  if(e.bloqueada){$("pers").hidden=true;$("dlg").hidden=true;K.forEach(k=>editing[k]=null);data={metas:[],rutinas:[],todos:[],eventos:[]};fondoURL="";aplicarFondo();renderAll();$("lk").focus();return}
  await cargar();if(!fondoURL)await cargarFondo()}
-$("lkf").onsubmit=async e=>{e.preventDefault();const ok=await window.pywebview.api.desbloquear($("lk").value);$("lk").value="";$("lkm").textContent=ok?"":"Contraseña incorrecta";if(ok)entrar()};
+$("lkf").onsubmit=async e=>{e.preventDefault();const ok=await window.pywebview.api.desbloquear($("lk").value);$("lk").value="";$("lkm").textContent=ok?"":tr("Contraseña incorrecta");if(ok)entrar()};
 function pedir(tit,campos,nota,gen){return new Promise(res=>{const d=$("dlg");
- d.innerHTML=`<form class="card" role="dialog" aria-label="${tit}"><h3>${tit}</h3>${nota?`<div class="sub">${nota}</div>`:""}${campos.map(([n,l])=>`<label class="pf"><span>${l}</span><input type="password" name="${n}" autocomplete="off" required></label>`).join("")}${gen?`<button class="btn g" type="button" data-g>🎲 Generar llave segura</button>`:""}<div class="row"><button class="btn g" type="button" data-x>Cancelar</button><button class="btn">Aceptar</button></div></form>`;
+ d.innerHTML=`<form class="card" role="dialog" aria-label="${tr(tit)}"><h3>${tr(tit)}</h3>${nota?`<div class="sub">${tr(nota)}</div>`:""}${campos.map(([n,l])=>`<label class="pf"><span>${tr(l)}</span><input type="password" name="${n}" autocomplete="off" required></label>`).join("")}${gen?`<button class="btn g" type="button" data-g>${tr("🎲 Generar llave segura")}</button>`:""}<div class="row"><button class="btn g" type="button" data-x>${tr("Cancelar")}</button><button class="btn">${tr("Aceptar")}</button></div></form>`;
  d.hidden=false;const f=d.firstChild;f.elements[0].focus();
  f.onsubmit=e=>{e.preventDefault();const o=Object.fromEntries(new FormData(f));d.hidden=true;d.innerHTML="";res(o)};
  f.querySelector("[data-x]").onclick=()=>{d.hidden=true;d.innerHTML="";res(null)};
@@ -1100,6 +1292,9 @@ async function seguridad(op){const a=window.pywebview.api;let v,r;
   if(v.n!==v.n2){msg("Las contraseñas no coinciden");return}r=await a.poner_clave(v.c||"",v.n)}
  msg({ok:"Listo",mala:"Contraseña incorrecta",corta:"Mínimo 6 caracteres",error:"No disponible"}[r.estado]||"");
  bloqueoActivo=(await a.bloqueo_estado()).activo;persUI()}
+function textosFijos(){ // textos que no se redibujan solos | texts that are not re-rendered
+ document.documentElement.lang=idioma;$("lk").placeholder=tr("Contraseña");$("lkf").querySelector("button").textContent=tr("Entrar");$("menu").title=tr("Menú")}
+$("pers").addEventListener("change",async e=>{if(e.target.id!=="idm")return;idioma=e.target.value;await window.pywebview.api.guardar_idioma(idioma);textosFijos();renderAll();persUI()});
 window.addEventListener("pywebviewready",async()=>{await cfgInit();await entrar();upd(true);programar();tickTablero()});
 </script></body></html>"""
 

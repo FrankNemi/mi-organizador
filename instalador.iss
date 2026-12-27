@@ -1,6 +1,6 @@
 ﻿; Script de Inno Setup para Mi Organizador
 #ifndef Version
-  #define Version "1.0.0-beta.3"
+  #define Version "1.0.0-beta.4"
 #endif
 
 [Setup]
@@ -25,26 +25,31 @@ SetupIconFile=icono.ico
 
 [Languages]
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[CustomMessages]
+spanish.BorrarDatos=Quieres borrar tambien tus datos (metas, rutinas, tareas, eventos y personalizacion)?%nSi eliges No, se conservan.
+english.BorrarDatos=Do you also want to delete your data (goals, routines, tasks, events and settings)?%nIf you choose No, it is kept.
 
 [Tasks]
-Name: "desktopicon"; Description: "Crear un acceso directo en el escritorio"; GroupDescription: "Accesos directos:"
+Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
 
 [Files]
 Source: "dist\MiOrganizador\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\Mi Organizador"; Filename: "{app}\MiOrganizador.exe"
-Name: "{group}\Desinstalar Mi Organizador"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:UninstallProgram,Mi Organizador}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\Mi Organizador"; Filename: "{app}\MiOrganizador.exe"; Tasks: desktopicon
 
 [Run]
-Filename: "{app}\MiOrganizador.exe"; Description: "Abrir Mi Organizador"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\MiOrganizador.exe"; Description: "{cm:LaunchProgram,Mi Organizador}"; Flags: nowait postinstall skipifsilent
 Filename: "{app}\MiOrganizador.exe"; Flags: nowait; Check: WizardSilent
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
-    if MsgBox('Quieres borrar tambien tus datos (metas, rutinas, tareas, eventos y personalizacion)?' + #13#10 + 'Si eliges No, se conservan y los recuperas al volver a instalar.', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
+    if MsgBox(CustomMessage('BorrarDatos'), mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
       DelTree(ExpandConstant('{userappdata}\MiOrganizador'), True, True, True);
 end;

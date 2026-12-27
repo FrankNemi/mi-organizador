@@ -1,9 +1,9 @@
-# Datos personales: NUNCA se suben
+# Datos personales: NUNCA se suben | Personal data: never uploaded
 *.db
 *.db.*
 *.moorg
 
-# Archivos que se generan al compilar
+# Archivos que se generan al compilar | build outputs
 build/
 dist/
 Output/
