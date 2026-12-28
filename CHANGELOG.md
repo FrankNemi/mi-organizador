@@ -1,5 +1,8 @@
 # Cambios | Changelog
 
+## 1.0.0-beta.5
+- Base para sincronizar con el celular: combina datos de dos dispositivos. | Groundwork for phone sync: merges data from two devices.
+
 ## 1.0.0-beta.4
 - App en español e inglés; notas bilingües y documentación. | App in Spanish and English; bilingual comments and docs.
 

@@ -32,6 +32,8 @@ import urllib.request
 
 import webview
 
+import sincronizacion  # combinar datos entre dispositivos | merge data between devices
+
 try:
     import pystray
 except Exception:
@@ -46,7 +48,7 @@ import importlib.util
 # Solo se comprueba que exista; se carga hasta que se usa, para abrir más rápido | only check it exists; load it on first use so the app opens faster
 CRIPTO = importlib.util.find_spec("cryptography") is not None
 
-VERSION = "1.0.0-beta.4"
+VERSION = "1.0.0-beta.5"
 # Repositorio de GitHub ("usuario/nombre"). Lo rellena solo herramientas/compilar.py al publicar. | herramientas/compilar.py fills it in automatically when publishing.
 REPO = ""
 UPDATE_URL = f"https://github.com/{REPO}/releases/latest/download/version.json" if REPO else ""
@@ -278,6 +280,7 @@ class Api:
         for t in PRIO:
             if self._db.execute(f"SELECT 1 FROM {t} WHERE prio IS NULL OR prio<1 LIMIT 1").fetchone():
                 self._renumerar(t)
+        sincronizacion.preparar(self._db)  # anota cada cambio | tracks every change
         self.cerrar_bandeja = self._cfg("cerrar_bandeja") == "1"
         self._bloqueada = bool(self._cfg("lock"))
         self._fallos = 0
@@ -554,6 +557,7 @@ class Api:
                     for r in tablas.get(t, []):
                         r = {c: v for c, v in r.items() if c in cols}
                         self._db.execute(f"INSERT INTO {t}({','.join(r)}) VALUES({','.join('?' * len(r))})", tuple(r.values()))
+                sincronizacion.marcar_todo(self._db)
                 for k in ("tema", "fondo", "cerrar_bandeja", "idioma"):
                     if isinstance(cfg.get(k), str):
                         self._db.execute("INSERT OR REPLACE INTO config(k,v) VALUES(?,?)", (k, cfg[k]))
