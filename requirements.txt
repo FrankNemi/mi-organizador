@@ -2,3 +2,4 @@ pywebview
 pystray
 pillow
 cryptography
+truststore

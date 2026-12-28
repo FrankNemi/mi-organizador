@@ -86,16 +86,26 @@ def combinar(db, remoto):
     Merge remote data. Within each group, the latest change wins."""
     try:
         db.execute("UPDATE sinc SET aplicando=1")
+        # Un reloj adelantado no debe ganar para siempre: ninguna fecha puede estar en el futuro
+        # A clock set ahead must not win forever: no timestamp may be in the future
+        ahora = db.execute(f"SELECT {AHORA}").fetchone()[0]
+        tope = ahora + 5 * 60 * 1000  # se toleran 5 minutos de diferencia | 5 minutes of drift are tolerated
+        corregir = lambda v: ahora if v > tope else v
+        db.execute("UPDATE borrados SET mod=? WHERE mod>?", (ahora, tope))
+        for t in GRUPOS:
+            for m in MARCAS:
+                db.execute(f"UPDATE {t} SET {m}=? WHERE {m}>?", (ahora, tope))
         for b in remoto.get("borrados", []):
             if b.get("tabla") in GRUPOS:
                 db.execute("INSERT INTO borrados VALUES(?,?,?) ON CONFLICT(uid) DO UPDATE SET mod=MAX(mod, excluded.mod)",
-                           (b["uid"], b["tabla"], int(b["mod"])))
+                           (b["uid"], b["tabla"], corregir(int(b["mod"]))))
         for t, grupos in GRUPOS.items():
             columnas = ["uid", *MARCAS, *(c for cols in grupos.values() for c in cols)]
             locales = {f["uid"]: f for f in _filas(db, f"SELECT * FROM {t}")}
             for f in remoto.get("tablas", {}).get(t, []):
                 if not _valida(t, f):
                     continue
+                f = {**f, **{m: corregir(f.get(m) or 0) for m in MARCAS}}
                 mio = locales.get(f["uid"])
                 if mio is None:  # elemento nuevo para este dispositivo | new item for this device
                     cols = [c for c in columnas if c in f]

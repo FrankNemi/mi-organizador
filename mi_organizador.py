@@ -48,7 +48,7 @@ import importlib.util
 # Solo se comprueba que exista; se carga hasta que se usa, para abrir más rápido | only check it exists; load it on first use so the app opens faster
 CRIPTO = importlib.util.find_spec("cryptography") is not None
 
-VERSION = "1.0.0-beta.5"
+VERSION = "1.0.0-beta.6"
 # Repositorio de GitHub ("usuario/nombre"). Lo rellena solo herramientas/compilar.py al publicar. | herramientas/compilar.py fills it in automatically when publishing.
 REPO = ""
 UPDATE_URL = f"https://github.com/{REPO}/releases/latest/download/version.json" if REPO else ""
@@ -129,13 +129,78 @@ def descifrar(blob, clave):
     return out
 
 
+def mi_ventana():
+    """Ventana de ESTE programa (no otra con el mismo título). | This program's own window."""
+    import ctypes
+    from ctypes import wintypes
+    u, hallada = ctypes.windll.user32, []
+
+    def revisar(hwnd, _):
+        pid, titulo = wintypes.DWORD(), ctypes.create_unicode_buffer(64)
+        u.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        u.GetWindowTextW(hwnd, titulo, 64)
+        if pid.value == os.getpid() and titulo.value == "Mi Organizador":
+            hallada.append(hwnd)
+        return True
+
+    u.EnumWindows(ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(revisar), 0)
+    return hallada[0] if hallada else None
+
+
+def encajar(ancho, alto, area):
+    """Ajusta el tamaño al espacio libre de la pantalla y centra. | Fit to the screen work area and center."""
+    izq, arriba, der, abajo = area
+    ancho = min(ancho, int((der - izq) * 0.96))
+    alto = min(alto, int((abajo - arriba) * 0.96))
+    return izq + (der - izq - ancho) // 2, arriba + (abajo - arriba - alto) // 2, ancho, alto
+
+
+def centrar_ventana():
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class Monitor(ctypes.Structure):  # datos de la pantalla que pide Windows | screen info
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        u = ctypes.windll.user32
+        u.MonitorFromWindow.restype = wintypes.HANDLE
+        u.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+        for _ in range(100):  # espera a que la ventana exista | wait for the window
+            hwnd = mi_ventana()
+            if hwnd:
+                break
+            time.sleep(0.05)
+        info, r = Monitor(), wintypes.RECT()
+        info.cbSize = ctypes.sizeof(info)
+        u.GetMonitorInfoW(u.MonitorFromWindow(hwnd, 2), ctypes.byref(info))  # 2 = pantalla más cercana
+        u.GetWindowRect(hwnd, ctypes.byref(r))
+        a = info.rcWork  # pantalla sin la barra de tareas | screen minus taskbar
+        x, y, w, h = encajar(r.right - r.left, r.bottom - r.top, (a.left, a.top, a.right, a.bottom))
+        u.SetWindowPos(hwnd, None, x, y, w, h, 0x0014)  # 0x14 = sin cambiar orden ni foco
+    except Exception:
+        pass
+
+
+def contexto_seguro():
+    """Conexión segura nueva en cada consulta, verificada por Windows. | Fresh TLS context, verified by the OS."""
+    try:
+        import truststore
+        return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    except Exception:
+        return ssl.create_default_context()
+
+
 def color_ventana(fondo, texto):
     """Barra de título y borde con los colores del tema (Windows 11; en Windows 10 solo modo oscuro). | Title bar and border use theme colors (Windows 11; Windows 10 only dark mode)."""
     if os.name != "nt":
         return
     try:
         import ctypes
-        hwnd = ctypes.windll.user32.FindWindowW(None, "Mi Organizador")
+        hwnd = mi_ventana()
         if not hwnd:
             return
 
@@ -190,7 +255,12 @@ def instancia_unica():
 
 def mostrar_ventana(win):
     win.show()
-    win.restore()
+    minimizada = True
+    if os.name == "nt":
+        import ctypes
+        minimizada = ctypes.windll.user32.IsIconic(mi_ventana())
+    if minimizada:  # así una ventana maximizada se queda maximizada | keeps a maximized window maximized
+        win.restore()
     win.evaluate_js("pausar(false)")
 
 
@@ -235,6 +305,7 @@ def iniciar_bandeja(win, api):
 
 
 def despues(win, api, evento):
+    centrar_ventana()
     time.sleep(1)
     if evento:
         threading.Thread(target=escuchar, args=(evento, win), daemon=True).start()
@@ -442,7 +513,10 @@ class Api:
             if k == "todos":
                 self._db.execute("UPDATE todos SET done = 1 - done WHERE id=?", (i,))
             elif k == "rutinas":
-                r = dict(self._db.execute("SELECT * FROM rutinas WHERE id=?", (i,)).fetchone())
+                fila = self._db.execute("SELECT * FROM rutinas WHERE id=?", (i,)).fetchone()
+                if fila is None:  # ya se borró | already deleted
+                    return False
+                r = dict(fila)
                 if r["last"] == hoy:
                     self._db.execute("UPDATE rutinas SET last=prev, streak=? WHERE id=?", (max(0, r["streak"] - 1), i))
                 else:
@@ -683,7 +757,8 @@ class Api:
         if not UPDATE_URL:
             return {"estado": "sin_url", "version": VERSION}
         try:
-            with urllib.request.urlopen(UPDATE_URL, timeout=8) as r:
+            with urllib.request.urlopen(urllib.request.Request(UPDATE_URL, headers={"Cache-Control": "no-cache"}),
+                                        timeout=8, context=contexto_seguro()) as r:
                 info = json.loads(r.read(100_000))
             nueva = orden_version(info["version"])
         except (urllib.error.URLError, TimeoutError, ConnectionError, ssl.SSLError) as e:
@@ -708,7 +783,7 @@ class Api:
         try:
             nuevo = os.path.join(tempfile.mkdtemp(), "Instalar_MiOrganizador.exe")
             huella = hashlib.sha256()
-            with urllib.request.urlopen(url, timeout=30) as r, open(nuevo, "wb") as f:
+            with urllib.request.urlopen(url, timeout=30, context=contexto_seguro()) as r, open(nuevo, "wb") as f:
                 for bloque in iter(lambda: r.read(1 << 20), b""):
                     f.write(bloque)
                     huella.update(bloque)
@@ -1018,7 +1093,7 @@ const EN={"Mis Metas":"My Goals",
 "⏳ La conexión tardó demasiado. Inténtalo de nuevo.":"⏳ The connection took too long. Try again.",
 "GitHub respondió con un error. Inténtalo más tarde.":"GitHub returned an error. Try later.",
 "Todavía no hay ninguna versión publicada.":"No version has been published yet.",
-"No se pudo crear una conexión segura. Revisa la fecha y hora de tu PC.":"Secure connection failed. Check your PC date and time.",
+"No se pudo crear una conexión segura. Corrige la fecha y hora de tu PC y vuelve a buscar.":"Secure connection failed. Fix your PC date and time, then check again.",
 "La información de la actualización está incompleta o dañada.":"The update information is incomplete or damaged.",
 "⚠️ La descarga no pasó la verificación de seguridad y se canceló.":"⚠️ The download failed the security check and was cancelled.",
 "No se pudo guardar la descarga. Revisa el espacio en disco.":"Could not save the download. Check disk space.",
@@ -1151,7 +1226,7 @@ const MSG={ // un mensaje claro para cada tipo de problema | a clear message for
  lento:"⏳ La conexión tardó demasiado. Inténtalo de nuevo.",
  servidor:"GitHub respondió con un error. Inténtalo más tarde.",
  sin_publicacion:"Todavía no hay ninguna versión publicada.",
- certificado:"No se pudo crear una conexión segura. Revisa la fecha y hora de tu PC.",
+ certificado:"No se pudo crear una conexión segura. Corrige la fecha y hora de tu PC y vuelve a buscar.",
  archivo:"La información de la actualización está incompleta o dañada.",
  hash:"⚠️ La descarga no pasó la verificación de seguridad y se canceló.",
  disco:"No se pudo guardar la descarga. Revisa el espacio en disco.",
@@ -1173,7 +1248,7 @@ async function respaldar(){const v=await pedir("Respaldo cifrado",[["k","Llave"]
 async function restaurar(){const v=await pedir("Restaurar respaldo",[["k","Llave del respaldo"]],"Esto reemplazará tus datos actuales.");
  if(!v)return;const r=await window.pywebview.api.restaurar(v.k);
  msg({ok:"Datos restaurados",clave:"Llave incorrecta o archivo dañado",sin_cripto:"Falta el módulo de cifrado",error:"No se pudo restaurar"}[r&&r.estado]||"");
- if(r&&r.estado==="ok"){await cfgInit();await cargar();await cargarFondo()}};
+ if(r&&r.estado==="ok"){await cfgInit();window.pywebview.api.ventana_color(tema.win,tema.txt);await cargar();await cargarFondo();renderAll()}};
 // ---- sorpresas aleatorias (como la música de Minecraft) ---- | random surprises (like Minecraft music)
 const FRASES=["✨ ¿Y si empiezas por esto?","🎲 Quizá hoy toca esto","🌙 Un empujoncito: mira esto","⭐ Coincidencia: esto te esperaba","🍀 Prueba con esto ahora"];
 const rnd=(a,b)=>a+Math.random()*(b-a);
@@ -1252,6 +1327,8 @@ let secAnterior="";
 function persUI(){const c0=$("pers").querySelector(".cont"),y=c0&&secAnterior===sec?c0.scrollTop:0;secAnterior=sec;$("pers").innerHTML=`<div class="card menu" role="dialog" aria-label="Menú"><nav>${Object.entries(SECS).map(([k,n])=>`<button class="mi${k===sec?" on":""}" data-sec="${k}">${tr(n)}</button>`).join("")}</nav><section><h3>${tr(SECS[sec])}</h3><div class="cont">${cuerpo()}</div><div class="fin">${btn('id="pcl"',"Cerrar","")}</div></section></div>`;$("pers").querySelector(".cont").scrollTop=y}
 $("pers").addEventListener("input",e=>{const k=e.target.dataset.c;if(!k)return;const t=e.target.type;tema[k]=t==="checkbox"?e.target.checked:t==="range"?+e.target.value:e.target.value;aplicar(tema)});
 $("pers").addEventListener("change",e=>{if(e.target.id==="cb")cerrarBandeja=e.target.value==="1";guardarTema()});
+let pulsoFuera=false; // ¿el clic empezó fuera del menú? | did the click start outside?
+$("pers").addEventListener("pointerdown",e=>pulsoFuera=e.target.id==="pers");
 $("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.pywebview.api;
  if(d.sec){sec=d.sec;persUI()}
  else if(d.acc){if(d.acc==="respaldar")await respaldar();else if(d.acc==="restaurar")await restaurar();else if(d.acc==="buscar")await upd();else await instalarUpd()}
@@ -1261,7 +1338,7 @@ $("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.p
  else if(d.mant){const b=e.target;if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent=tr("¿Seguro? Pulsa otra vez");setTimeout(()=>{b.dataset.sure="0";b.textContent=tr("Desinstalar Mi Organizador")},3000);return}
   const r=await a.desinstalar();msg({no_instalado:"Solo disponible en el programa instalado",sin_desinstalador:"No se encontró el desinstalador"}[r&&r.estado]||"")}
  else if(d.seg)await seguridad(d.seg);
- else if(e.target.id==="pers"||e.target.id==="pcl")$("pers").hidden=true});
+ else if((e.target.id==="pers"&&pulsoFuera)||e.target.id==="pcl")$("pers").hidden=true});
 $("menu").onclick=()=>{persUI();$("pers").hidden=false};
 async function cfgInit(){const c=await window.pywebview.api.config();bloqueoActivo=(await window.pywebview.api.bloqueo_estado()).activo;tema={...TEMAS.noche,...BG0,...c.tema};cerrarBandeja=c.cerrar_bandeja;hayBandeja=c.bandeja;instalado=c.instalado;verActual=c.version;idioma=c.idioma;textosFijos();aplicar(tema)}
 let tAviso;

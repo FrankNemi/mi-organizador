@@ -1,5 +1,8 @@
 # Cambios | Changelog
 
+## 1.0.0-beta.6
+- Ventana centrada y ajustada a la pantalla; actualizador tras corregir la hora; menú, restauración y sincronización corregidos. | Window centered and fitted; updater after clock fix; menu, restore and sync fixes.
+
 ## 1.0.0-beta.5
 - Base para sincronizar con el celular: combina datos de dos dispositivos. | Groundwork for phone sync: merges data from two devices.
 
