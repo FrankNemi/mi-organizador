@@ -50,6 +50,16 @@ def main():
     icono = RAIZ / "icono.ico"
     if icono.exists():
         orden += ["--icon", str(icono), "--add-data", f"{icono}{os.pathsep}."]
+    # Datos de Google: vienen del secreto de GitHub o de tu archivo local (nunca se suben al repositorio)
+    # Google client: from the GitHub secret or your local file (never committed)
+    google = RAIZ / "google_cliente.json"
+    if os.environ.get("GOOGLE_CLIENT_JSON"):
+        google = fuente.parent / "google_cliente.json"
+        google.write_text(os.environ["GOOGLE_CLIENT_JSON"], encoding="utf-8")
+    if google.exists():
+        orden += ["--add-data", f"{google}{os.pathsep}."]
+    else:
+        print("AVISO: sin google_cliente.json; la sincronización quedará desactivada.")
     subprocess.run(orden + [str(fuente)], cwd=RAIZ, check=True)
 
     inno = buscar_inno()

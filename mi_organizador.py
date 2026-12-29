@@ -32,6 +32,7 @@ import urllib.request
 
 import webview
 
+import nube  # Google Drive
 import sincronizacion  # combinar datos entre dispositivos | merge data between devices
 
 try:
@@ -48,7 +49,7 @@ import importlib.util
 # Solo se comprueba que exista; se carga hasta que se usa, para abrir más rápido | only check it exists; load it on first use so the app opens faster
 CRIPTO = importlib.util.find_spec("cryptography") is not None
 
-VERSION = "1.0.0-beta.6"
+VERSION = "1.0.0-beta.7"
 # Repositorio de GitHub ("usuario/nombre"). Lo rellena solo herramientas/compilar.py al publicar. | herramientas/compilar.py fills it in automatically when publishing.
 REPO = ""
 UPDATE_URL = f"https://github.com/{REPO}/releases/latest/download/version.json" if REPO else ""
@@ -192,6 +193,30 @@ def contexto_seguro():
         return truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     except Exception:
         return ssl.create_default_context()
+
+
+def proteger(datos, cifrar_):
+    """Cifra con tu usuario de Windows (DPAPI) la llave de Google. | Encrypt the Google key for this Windows user."""
+    if os.name != "nt":
+        return datos
+    import ctypes
+    from ctypes import wintypes
+
+    class Blob(ctypes.Structure):
+        _fields_ = [("cb", wintypes.DWORD), ("pb", ctypes.c_void_p)]
+
+    memoria = ctypes.create_string_buffer(datos, len(datos))
+    entrada, salida = Blob(len(datos), ctypes.cast(memoria, ctypes.c_void_p)), Blob()
+    funcion = ctypes.windll.crypt32.CryptProtectData if cifrar_ else ctypes.windll.crypt32.CryptUnprotectData
+    if not funcion(ctypes.byref(entrada), None, None, None, None, 0, ctypes.byref(salida)):
+        raise OSError("DPAPI")
+    try:
+        return ctypes.string_at(salida.pb, salida.cb)
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(salida.pb))
+
+
+nube.contexto = contexto_seguro
 
 
 def color_ventana(fondo, texto):
@@ -724,6 +749,83 @@ class Api:
             self._db.commit()
         return {"estado": "ok"}
 
+    # ---- sincronización con Google | Google sync ----
+    _sincronizando = threading.Lock()
+    _cancelar = threading.Event()
+
+    def _borrar_sesion(self):
+        with self._lock:
+            self._db.execute("DELETE FROM config WHERE k IN ('google','google_correo','google_ultima')")
+            self._db.commit()
+
+    def _llave(self):
+        guardada = self._cfg("google")
+        return proteger(base64.b64decode(guardada), False).decode() if guardada else ""
+
+    def nube_estado(self):
+        return {"disponible": nube.cliente() is not None, "correo": self._cfg("google_correo"),
+                "ultima": self._cfg("google_ultima")}
+
+    def nube_entrar(self):
+        if self._bloqueada:
+            return None
+        self._cancelar.clear()
+        try:
+            llave, correo = nube.iniciar_sesion(self._cancelar)
+            self._set_cfg("google", base64.b64encode(proteger(llave.encode(), True)).decode())
+            self._set_cfg("google_correo", correo)
+        except nube.Cancelado:
+            return {"estado": "cancelado"}
+        except nube.SinPermiso:
+            return {"estado": "sin_permiso"}
+        except (urllib.error.URLError, TimeoutError):
+            return {"estado": "sin_internet"}
+        except Exception:
+            return {"estado": "error"}
+        return {"estado": "ok"}
+
+    def nube_cancelar(self):
+        self._cancelar.set()
+        return True
+
+    def nube_salir(self):
+        if self._bloqueada:
+            return None
+        try:
+            nube.cerrar_sesion(self._llave())
+        except Exception:
+            pass  # sin internet también se borra de esta PC | removed locally even when offline
+        self._borrar_sesion()
+        return {"estado": "ok"}
+
+    def sincronizar(self):
+        if self._bloqueada or not self._cfg("google"):
+            return None
+        if not self._sincronizando.acquire(blocking=False):  # ya hay una en curso | already running
+            return None
+
+        def combinar(datos):
+            with self._lock:
+                sincronizacion.combinar(self._db, datos)
+
+        def exportar():
+            with self._lock:
+                return sincronizacion.exportar(self._db)
+
+        try:
+            cambios = nube.sincronizar(self._llave(), combinar, exportar)
+            self._set_cfg("google_ultima", dt.datetime.now().strftime("%d/%m %H:%M"))
+        except nube.SinSesion:
+            self._borrar_sesion()
+            return {"estado": "sin_sesion"}
+        except (urllib.error.URLError, TimeoutError, ConnectionError):
+            return {"estado": "sin_internet"}
+        except Exception:
+            return {"estado": "error"}
+        finally:
+            self._sincronizando.release()
+        return {"estado": "ok", "cambios": cambios}
+
     # ---- desinstalar ---- | uninstall
     def desinstalar(self):
         """Abre el desinstalador (unins000.exe, creado por el instalador) y cierra el programa. | Open the uninstaller (created by the installer) and close the app."""
@@ -926,7 +1028,8 @@ todos:{icon:"✅",title:"Cosas por Hacer del Día",empty:"Nada pendiente. Pulsa 
 eventos:{icon:"📅",title:"Eventos",empty:"Sin eventos. Pulsa + para añadir uno."}};
 // ---- idioma | language ----
 // El español es la clave; EN guarda su traducción | Spanish is the key; EN holds the translation
-const EN={"Mis Metas":"My Goals",
+const EN={"☁️ Sincronizar": "☁️ Sync", "Esta versión todavía no tiene configurado Google.": "Google is not set up in this version yet.", "Termina de iniciar sesión en tu navegador…": "Finish signing in in your browser…", "Tus metas, rutinas, tareas y eventos se guardan en una carpeta privada de tu Google Drive.": "Your goals, routines, tasks and events are stored in a private folder of your Google Drive.", "Iniciar sesión con Google": "Sign in with Google", "Última sincronización: ": "Last sync: ", "Sincronizar ahora": "Sync now", "Cerrar sesión": "Sign out", "Sincronizando…": "Syncing…", "Sin conexión. Se sincronizará más tarde.": "Offline. It will sync later.", "La sesión de Google terminó. Inicia sesión otra vez.": "Your Google session ended. Sign in again.", "Faltó marcar el permiso de Google Drive. Inténtalo de nuevo.": "The Google Drive permission was not ticked. Try again.", "No se pudo sincronizar. Inténtalo más tarde.": "Could not sync. Try again later.",
+"Mis Metas":"My Goals",
 "Mis Rutinas":"My Routines",
 "Cosas por Hacer del Día":"Today's To-Do",
 "Eventos":"Events",
@@ -1113,7 +1216,7 @@ const NOM=["Lun","Mar","Mié","Jue","Vie","Sáb","Dom"],MES=["ene","feb","mar","
 const freqTxt=r=>r.freq==="Intercalado"?dias(r.on_days)+(idioma==="en"?" on, ":" sí, ")+dias(r.off_days)+(idioma==="en"?" off":" no"):r.freq==="Días específicos"?(r.dias||"").split(",").filter(Boolean).map(i=>nom()[i]).join(", "):tr(r.freq);
 function nom(){return idioma==="en"?["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]:NOM}
 const mes=i=>(idioma==="en"?["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"]:MES)[i];
-const call=async(m,...a)=>{await window.pywebview.api[m](...a);await cargar()};
+const call=async(m,...a)=>{await window.pywebview.api[m](...a);await cargar();pronto()};
 const firma={}; // "huella" de los datos que ya están dibujados en cada panel | fingerprint of the data already drawn in each panel
 async function cargar(){const d=await window.pywebview.api.listar();if(!d)return;data=d;
  const cambiados=K.filter(k=>{const f=JSON.stringify(d[k]);if(firma[k]===f)return false;firma[k]=f;return true});
@@ -1312,10 +1415,11 @@ function aplicar(t){const s=document.documentElement.style,v=(k,x)=>s.setPropert
  if(t.decor)s.removeProperty("--stars");else v("--stars","none");aplicarFondo()}
 async function guardarTema(){const a=window.pywebview.api;await a.guardar_config(JSON.stringify(tema),cerrarBandeja);a.ventana_color(tema.win,tema.txt)}
 const campoHTML=([k,l,t,a,b])=>`<label class="pf"><span>${tr(l)}</span>${t==="check"?`<input type="checkbox" data-c="${k}" ${tema[k]?"checked":""}>`:t==="select"?`<select data-c="${k}">${Object.entries(MODOS).map(([v,n])=>`<option value="${v}"${tema[k]===v?" selected":""}>${tr(n)}</option>`).join("")}</select>`:`<input type="${t}" data-c="${k}" value="${tema[k]}" ${t==="range"?`min="${a}" max="${b}"`:""}>`}</label>`;
-const SECS={apariencia:"🎨 Apariencia",fondo:"🖼️ Fondo",seguridad:"🔒 Seguridad",respaldo:"💾 Respaldo",general:"⚙️ General",actualizaciones:"🔄 Actualizaciones"};
+const SECS={apariencia:"🎨 Apariencia",fondo:"🖼️ Fondo",seguridad:"🔒 Seguridad",respaldo:"💾 Respaldo",nube:"☁️ Sincronizar",general:"⚙️ General",actualizaciones:"🔄 Actualizaciones"};
 let sec="apariencia",updTxt="",updNueva=false;
 const btn=(a,t,c="g")=>`<button class="btn ${c}" ${a}>${tr(t)}</button>`;
 function cuerpo(){ // contenido de la sección abierta del menú | content of the open menu section
+ if(sec==="nube")return cuerpoNube();
  if(sec==="apariencia")return `<div class="row">${Object.keys(TEMAS).map(n=>btn(`data-pre="${n}"`,{noche:"Noche",bosque:"Bosque",atardecer:"Atardecer",oceano:"Océano",carbon:"Carbón"}[n])).join("")}</div>${CAMPOS.map(campoHTML).join("")}<div class="row">${btn('data-pre="reset"',"Restablecer")}</div>`;
  if(sec==="fondo")return `<div class="row">${btn('data-fb="elegir"',"Elegir imagen…")}${fondoURL?btn('data-fb="quitar"',"Quitar"):""}</div>${fondoURL?CFONDO.map(campoHTML).join(""):""}`;
  if(sec==="seguridad")return `<p class="sub">${tr("Contraseña para abrir el programa.")}</p><div class="row">${bloqueoActivo?btn('data-seg="cambiar"',"Cambiar contraseña")+btn('data-seg="quitar"',"Quitar"):btn('data-seg="poner"',"Poner contraseña")}</div>`;
@@ -1337,6 +1441,7 @@ $("pers").addEventListener("click",async e=>{const d=e.target.dataset,a=window.p
  else if(d.fb==="quitar"){await a.quitar_fondo();fondoURL="";aplicar(tema);persUI()}
  else if(d.mant){const b=e.target;if(b.dataset.sure!=="1"){b.dataset.sure="1";b.textContent=tr("¿Seguro? Pulsa otra vez");setTimeout(()=>{b.dataset.sure="0";b.textContent=tr("Desinstalar Mi Organizador")},3000);return}
   const r=await a.desinstalar();msg({no_instalado:"Solo disponible en el programa instalado",sin_desinstalador:"No se encontró el desinstalador"}[r&&r.estado]||"")}
+ else if(d.nube)await accionNube(d.nube);
  else if(d.seg)await seguridad(d.seg);
  else if((e.target.id==="pers"&&pulsoFuera)||e.target.id==="pcl")$("pers").hidden=true});
 $("menu").onclick=()=>{persUI();$("pers").hidden=false};
@@ -1373,10 +1478,33 @@ async function seguridad(op){const a=window.pywebview.api;let v,r;
   if(v.n!==v.n2){msg("Las contraseñas no coinciden");return}r=await a.poner_clave(v.c||"",v.n)}
  msg({ok:"Listo",mala:"Contraseña incorrecta",corta:"Mínimo 6 caracteres",error:"No disponible"}[r.estado]||"");
  bloqueoActivo=(await a.bloqueo_estado()).activo;persUI()}
+// ---- sincronizar con Google | Google sync ----
+let nube={disponible:false,correo:"",ultima:""},nubeOcupado="",nubeAviso="",tSync;
+const ENTRANDO="Termina de iniciar sesión en tu navegador…";
+const NMSG={sin_internet:"Sin conexión. Se sincronizará más tarde.",sin_sesion:"La sesión de Google terminó. Inicia sesión otra vez.",sin_permiso:"Faltó marcar el permiso de Google Drive. Inténtalo de nuevo.",error:"No se pudo sincronizar. Inténtalo más tarde."};
+function cuerpoNube(){
+ if(!nube.disponible)return `<p class="sub">${tr("Esta versión todavía no tiene configurado Google.")}</p>`;
+ if(nubeOcupado)return `<div class="giro" role="status"></div><p class="sub" style="text-align:center">${tr(nubeOcupado)}</p>${nubeOcupado===ENTRANDO?`<div class="row">${btn('data-nube="cancelar"',"Cancelar")}</div>`:""}`;
+ if(!nube.correo)return `<p class="sub">${tr("Tus metas, rutinas, tareas y eventos se guardan en una carpeta privada de tu Google Drive.")}</p><p>${tr(nubeAviso)}</p><div class="row">${btn('data-nube="entrar"',"Iniciar sesión con Google","")}</div>`;
+ return `<p>${esc(nube.correo)}</p><p class="sub">${tr("Última sincronización: ")}${esc(nube.ultima||"—")}</p><p>${tr(nubeAviso)}</p><div class="row">${btn('data-nube="ahora"',"Sincronizar ahora","")}${btn('data-nube="salir"',"Cerrar sesión")}</div>`}
+const repinta=()=>{if(!$("pers").hidden&&sec==="nube")persUI()};
+async function sincronizar(){if(!nube.correo||nubeOcupado)return;nubeOcupado="Sincronizando…";repinta();
+ let r;try{r=await window.pywebview.api.sincronizar()}catch(e){r={estado:"error"}}
+ nubeOcupado="";if(r){nubeAviso=NMSG[r.estado]||"";if(r.cambios)await cargar()}
+ nube=await window.pywebview.api.nube_estado();repinta()}
+async function accionNube(x){const a=window.pywebview.api;
+ if(x==="ahora")return sincronizar();
+ if(x==="cancelar"){await a.nube_cancelar();return}
+ if(x==="salir")await a.nube_salir();
+ if(x==="entrar"){nubeOcupado=ENTRANDO;nubeAviso="";repinta();const r=await a.nube_entrar();nubeOcupado="";nubeAviso=r?NMSG[r.estado]||"":""}
+ nube=await a.nube_estado();repinta();if(x==="entrar")await sincronizar()}
+function pronto(){clearTimeout(tSync);tSync=setTimeout(sincronizar,15000)} // 15 s después del último cambio | after last change
+setInterval(()=>{if(!pausa)sincronizar()},300000); // y cada 5 minutos | and every 5 minutes
+async function iniciarNube(){nube=await window.pywebview.api.nube_estado();await sincronizar()}
 function textosFijos(){ // textos que no se redibujan solos | texts that are not re-rendered
  document.documentElement.lang=idioma;$("lk").placeholder=tr("Contraseña");$("lkf").querySelector("button").textContent=tr("Entrar");$("menu").title=tr("Menú")}
 $("pers").addEventListener("change",async e=>{if(e.target.id!=="idm")return;idioma=e.target.value;await window.pywebview.api.guardar_idioma(idioma);textosFijos();renderAll();persUI()});
-window.addEventListener("pywebviewready",async()=>{await cfgInit();await entrar();upd(true);programar();tickTablero()});
+window.addEventListener("pywebviewready",async()=>{await cfgInit();await entrar();upd(true);programar();tickTablero();iniciarNube()});
 </script></body></html>"""
 
 

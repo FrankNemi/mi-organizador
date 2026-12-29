@@ -9,3 +9,7 @@ dist/
 Output/
 *.spec
 __pycache__/
+
+# Datos de tu proyecto de Google | Google client files
+google_cliente.json
+client_secret*.json

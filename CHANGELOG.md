@@ -1,5 +1,8 @@
 # Cambios | Changelog
 
+## 1.0.0-beta.7
+- Iniciar sesión con Google y sincronizar por Google Drive. | Google sign-in and Google Drive sync.
+
 ## 1.0.0-beta.6
 - Ventana centrada y ajustada a la pantalla; actualizador tras corregir la hora; menú, restauración y sincronización corregidos. | Window centered and fitted; updater after clock fix; menu, restore and sync fixes.
 

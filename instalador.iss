@@ -1,6 +1,6 @@
 ﻿; Script de Inno Setup para Mi Organizador
 #ifndef Version
-  #define Version "1.0.0-beta.6"
+  #define Version "1.0.0-beta.7"
 #endif
 
 [Setup]

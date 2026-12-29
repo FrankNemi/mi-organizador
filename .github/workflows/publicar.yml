@@ -20,6 +20,8 @@ jobs:
         run: |
           if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
       - name: Crear programa e instalador
+        env:
+          GOOGLE_CLIENT_JSON: ${{ secrets.GOOGLE_CLIENT_JSON }}   # secreto del repositorio | repository secret
         run: python herramientas/compilar.py
       - name: Publicar
         env:
