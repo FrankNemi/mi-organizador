@@ -1,22 +1,52 @@
-# Mi Organizador
+# Mi Organizador — sitio oficial
 
-**ES:** Programa de escritorio para Windows: metas, rutinas, cosas por hacer y eventos. En español e inglés.
-**EN:** Windows desktop app: goals, routines, to-dos and events. In Spanish and English.
+Sitio estático para publicar con GitHub Pages. Incluye página principal, política de privacidad, condiciones de servicio y contacto.
 
-- **Instalar | Install:** [Releases](../../releases) → `Instalar_MiOrganizador.exe`
-- **Compilar | Build:** `construir_instalador.bat` (Python + Inno Setup)
-- **Cómo funciona:** [docs/ARQUITECTURA.es.md](docs/ARQUITECTURA.es.md) · **How it works:** [docs/ARCHITECTURE.en.md](docs/ARCHITECTURE.en.md)
-- **Tus datos | Your data:** `%APPDATA%\MiOrganizador` (nunca se suben | never uploaded)
+## 1. Antes de publicar
 
-## Publicar una versión | Release a version
+Busca y reemplaza en los archivos:
 
-```
-git add -A
-git commit -m "fix: lo que cambiaste | what you changed"
-git push origin main
-git tag -a v1.0.0-beta.5 -m "v1.0.0-beta.5"
-git push origin v1.0.0-beta.5
-```
+- `[NOMBRE DEL DESARROLLADOR O RAZÓN SOCIAL]`
+- `[CORREO DE CONTACTO]` y `[CORREO_DE_CONTACTO]`
+- `[FECHA DE PUBLICACIÓN]`
+- Todos los demás textos entre corchetes, especialmente en `privacidad.html` y `terminos.html`.
 
-**ES:** `feat:` función nueva, `fix:` arreglo, `perf:` rendimiento, `docs:` documentación.
-**EN:** `feat:` new feature, `fix:` bug fix, `perf:` performance, `docs:` documentation.
+**No publiques los documentos legales sin completarlos.** La política de privacidad debe describir con exactitud los datos, permisos, SDK, servicios externos, autenticación y almacenamiento reales de la app. El contenido de esta plantilla no es asesoría legal.
+
+## 2. Subir al repositorio
+
+Copia los archivos de esta carpeta a la raíz del repositorio GitHub que usarás para el sitio y realiza commit/push.
+
+## 3. Activar GitHub Pages
+
+1. Abre el repositorio en GitHub.
+2. Entra a **Settings → Pages**.
+3. En **Build and deployment**, elige **Deploy from a branch**.
+4. Selecciona la rama `main` (o la rama que uses) y la carpeta `/ (root)`.
+5. Guarda y espera a que GitHub publique el sitio.
+
+Si el repositorio es `USUARIO.github.io`, normalmente la dirección será `https://USUARIO.github.io/`.
+Si es un repositorio de proyecto, normalmente será `https://USUARIO.github.io/NOMBRE-REPOSITORIO/`.
+
+## 4. Enlaces para Google Auth Platform
+
+Cuando GitHub Pages confirme que el sitio está publicado, usa:
+
+- Página principal: `https://USUARIO.github.io/NOMBRE-REPOSITORIO/`
+- Política de privacidad: `https://USUARIO.github.io/NOMBRE-REPOSITORIO/privacidad.html`
+- Condiciones de servicio: `https://USUARIO.github.io/NOMBRE-REPOSITORIO/terminos.html`
+
+Reemplaza `USUARIO` y `NOMBRE-REPOSITORIO` por los valores reales. Si el repositorio es `USUARIO.github.io`, elimina `NOMBRE-REPOSITORIO`.
+
+En **Authorized domains** de Google Auth Platform, agrega el dominio anfitrión correspondiente, por ejemplo `github.io` si Google permite y acepta ese dominio para tu configuración. Si usas dominio propio, agrega ese dominio y configura DNS/propiedad según las indicaciones de Google.
+
+## 5. Comprobación final
+
+Abre cada URL en una ventana privada y verifica que:
+- Carga sin iniciar sesión en GitHub.
+- No hay enlaces rotos.
+- La política y las condiciones están completas y corresponden a la app publicada.
+- El correo de contacto funciona.
+- Google puede acceder a las páginas públicamente.
+
+GitHub Pages publica archivos estáticos; no procesa formularios ni almacena datos de usuarios.
