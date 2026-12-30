@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <link rel="icon" type="image/png" href="logo-mi-organizador.png">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Mi Organizador: organiza tus tareas, notas y actividades en un solo lugar.">
+  <title>Mi Organizador | Organiza tu día</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="site-header">
+    <a href="index.html" class="brand">
+      <img
+          src="logo-mi-organizador.png"
+          alt="Logo de Mi Organizador"
+          class="brand-logo"
+      >
+      <span>Mi Organizador</span>
+    </a>
+    <nav aria-label="Navegación principal">
+      <a href="#funciones">Funciones</a>
+      <a href="privacidad.html">Privacidad</a>
+      <a href="terminos.html">Condiciones</a>
+      <a href="contacto.html">Contacto</a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero">
+      <p class="eyebrow">ORGANIZACIÓN · PRODUCTIVIDAD · PLANIFICACIÓN</p>
+      <h1>Tu día, más claro.<br><span>Todo en su lugar.</span></h1>
+      <p class="lead">Mi Organizador es una aplicación diseñada para ayudarte a reunir y gestionar tus actividades, pendientes y notas desde un mismo espacio.</p>
+      <a class="button" href="#funciones">Conoce la aplicación</a>
+      <p class="small muted">Información oficial de la aplicación Mi Organizador.</p>
+    </section>
+    <section id="funciones" class="section">
+      <p class="eyebrow">EN UN SOLO LUGAR</p>
+      <h2>Organiza lo que importa</h2>
+      <div class="feature-grid">
+        <article class="feature"><div class="feature-icon">✓</div><h3>Tareas y pendientes</h3><p>Registra actividades y lleva un seguimiento de lo que necesitas completar.</p></article>
+        <article class="feature"><div class="feature-icon">▤</div><h3>Notas e ideas</h3><p>Conserva información e ideas que quieras tener a mano.</p></article>
+        <article class="feature"><div class="feature-icon">◷</div><h3>Planificación</h3><p>Consulta y organiza tus actividades de acuerdo con las herramientas disponibles en la aplicación.</p></article>
+      </div>
+      <p class="small muted">Las funciones concretas pueden variar según la versión instalada de la aplicación.</p>
+    </section>
+    <section class="cta">
+      <h2>¿Necesitas ayuda?</h2>
+      <p>Consulta la información de contacto o revisa los documentos legales de la aplicación.</p>
+      <a class="button button-light" href="contacto.html">Contacto</a>
+    </section>
+  </main>
+  <footer class="site-footer">
+    <span>© <span id="year"></span> Mi Organizador.</span>
+    <div><a href="privacidad.html">Política de privacidad</a><a href="terminos.html">Condiciones de servicio</a><a href="contacto.html">Contacto</a></div>
+  </footer>
+  <script>document.getElementById('year').textContent = new Date().getFullYear();</script>
+</body>
+</html>
